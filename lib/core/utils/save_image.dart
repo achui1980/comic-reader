@@ -106,12 +106,18 @@ String _extensionFromMimeType(String? mimeType) {
   if (lower.contains('png')) return 'png';
   if (lower.contains('webp')) return 'webp';
   if (lower.contains('gif')) return 'gif';
+  // wu55comic_decoder 会产出 image/avif（`_mimeTypes[4]`）。不认它就会把
+  // AVIF 字节存成名叫 .jpg 的文件 —— 相册里得到一个扩展名撒谎的文件，
+  // 比扩展名不常见糟得多。
+  if (lower.contains('avif')) return 'avif';
   return 'jpg';
 }
 
 String _extensionFromPath(String path) {
   final dotIdx = path.lastIndexOf('.');
   final slashIdx = path.lastIndexOf('/');
-  if (dotIdx <= slashIdx || dotIdx < 0) return 'jpg';
+  // `dotIdx < 0` 是死条件：dotIdx == -1 时 `dotIdx <= slashIdx`
+  // （slashIdx >= -1）已经为真并短路，它永远不是决定项。
+  if (dotIdx <= slashIdx) return 'jpg';
   return path.substring(dotIdx + 1);
 }

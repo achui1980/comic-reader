@@ -27,6 +27,36 @@ bool _isManifestFileName(String path) =>
     path.endsWith('/$_scrambleManifestFileName') ||
     path == _scrambleManifestFileName;
 
+/// 缓存页图文件名允许出现的扩展名白名单（`''` = 无扩展名）。
+///
+/// 这是一份**共享真相源**，被三处使用，三处必须一致：
+/// - [ChapterCacheService.getImageFile] 按 `$index$ext` 逐个探测
+/// - `downloadChapter` 的 skip-existing 循环（可续传下载的基础）同样探测
+/// - `downloadChapter` 的 `file://` 分支拿源文件扩展名时，用它做**校验**：
+///   白名单之外的扩展名（`.jpeg` / `.PNG` / 将来某个源产出的别的格式）拷进来
+///   之后，上面两处都探测不到 → `getImageFile` 返 null（离线阅读回落网络）、
+///   skip-existing 也找不到（重下每次都重拷），而 `isChapterCached` 数的是
+///   目录里的文件个数、会返 true，于是 UI 显示「已下载」但离线打不开。
+///   因此非白名单扩展名一律回落成 `''`（见 `_normalizeCacheExtension`）。
+///
+/// 注意 `_extensionFromContentType` 的返回值必须是这个白名单的子集，否则
+/// `saveImage` 写出来的文件同样会对 `getImageFile` 隐形。
+const List<String> _knownImageExtensions = [
+  '.jpg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.avif',
+  '',
+];
+
+/// 把外部来源的扩展名收敛到 [_knownImageExtensions] 内。
+///
+/// 白名单外的一律返回 `''`（无扩展名）而不是猜一个 `.jpg`：`''` 本身就是
+/// 白名单成员（文件依然能被探测到），而且不会在磁盘上对字节内容撒谎。
+String _normalizeCacheExtension(String ext) =>
+    _knownImageExtensions.contains(ext) ? ext : '';
+
 /// Resolves the effective scramble info for [original] at [index], using
 /// [manifest] (as returned by [ChapterCacheService.readScrambleManifest])
 /// when it has an entry for that index, falling back to [original]'s own
@@ -297,7 +327,7 @@ class ChapterCacheService {
     final base = await _cachePath;
     final dir = _chapterDir(base, sourceId, mangaId, chapterId);
     final baseName = index.toString().padLeft(4, '0');
-    for (final ext in ['.jpg', '.png', '.webp', '.gif', '']) {
+    for (final ext in _knownImageExtensions) {
       final file = File('$dir/$baseName$ext');
       if (await file.exists()) {
         return file.path;
@@ -405,6 +435,10 @@ class ChapterCacheService {
     if (contentType.contains('png')) return '.png';
     if (contentType.contains('webp')) return '.webp';
     if (contentType.contains('gif')) return '.gif';
+    // wu55comic_decoder 会产出 image/avif（`_mimeTypes[4]`）。不认它就会把
+    // AVIF 字节写成名叫 .jpg 的文件，之后长按存图把这个撒谎的扩展名一路带进
+    // 相册。`.avif` 已在 [_knownImageExtensions] 里，getImageFile 找得到。
+    if (contentType.contains('avif')) return '.avif';
     return '.jpg';
   }
 
@@ -464,7 +498,7 @@ class ChapterCacheService {
 
       // Preserve the existing "skip if already downloaded" logic (by index),
       // which is the basis for resumable downloads.
-      for (final ext in ['.jpg', '.png', '.webp', '.gif', '']) {
+      for (final ext in _knownImageExtensions) {
         if (await File('$dir/$baseName$ext').exists()) {
           // The image file may have been saved by a previous run (possibly
           // before this manifest feature existed, or a run that was
@@ -554,9 +588,13 @@ class ChapterCacheService {
               if (!srcPath.startsWith('$dir/')) {
                 final dotIdx = srcPath.lastIndexOf('.');
                 final slashIdx = srcPath.lastIndexOf('/');
-                final ext = (dotIdx > slashIdx && dotIdx >= 0)
-                    ? srcPath.substring(dotIdx)
-                    : '';
+                // `dotIdx >= 0` 是死条件：dotIdx == -1 时 `dotIdx > slashIdx`
+                // （slashIdx >= -1）已经为 false，它永远不是决定项。
+                final rawExt =
+                    (dotIdx > slashIdx) ? srcPath.substring(dotIdx) : '';
+                // 源文件扩展名来自别的写入方，不保证落在白名单内；不收敛的话
+                // 拷进来的文件对 getImageFile 与 skip-existing 都是隐形的。
+                final ext = _normalizeCacheExtension(rawExt);
                 await srcFile.copy('$dir/$baseName$ext');
               }
               await _writeManifestEntry(

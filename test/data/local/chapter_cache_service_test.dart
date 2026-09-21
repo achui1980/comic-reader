@@ -264,6 +264,77 @@ void main() {
       expect(await outside.exists(), isTrue, reason: '源文件不能被移动或删除');
     });
 
+    test('file:// 源文件扩展名不在白名单内时回落成无扩展名，getImageFile 仍能找到',
+        () async {
+      // I-3：原实现直接沿用**任意**源扩展名，于是 0000.jpeg / 0000.avif /
+      // 0000.PNG 拷进来后 completed++ 并写 manifest，但 getImageFile 的固定
+      // 白名单探测不到它 → 离线阅读回落网络；skip-existing 也探测不到 →
+      // 重下每次都重拷；而 isChapterCached 数目录里的文件个数会返 true →
+      // UI 显示「已下载」却打不开。这条分支存在的理由就是给将来别的源产出
+      // file:// 兜底，它在自己被设计来应对的场景下会坏。
+      final service = ChapterCacheService(dio: mockDio);
+      final payload = Uint8List.fromList([9, 9, 9, 9]);
+      final outside = File('${tempDir.path}/outside_weird.jpeg');
+      await outside.writeAsBytes(payload);
+
+      final result = await service.downloadChapter(
+        sourceId: 'hanabi_manga',
+        mangaId: 'm_ext',
+        chapterId: 'c_ext',
+        images: [ChapterImage(url: Uri.file(outside.path).toString())],
+      );
+
+      expect(result.completedImages, 1);
+      expect(result.failedImageIndexes, isEmpty);
+
+      final saved =
+          await service.getImageFile('hanabi_manga', 'm_ext', 'c_ext', 0);
+      expect(saved, isNotNull, reason: '拷进来的文件必须能被 getImageFile 找到');
+      expect(saved, endsWith('/0000'), reason: '非白名单扩展名应回落成无扩展名');
+      expect(await File(saved!).readAsBytes(), payload);
+      expect(await outside.exists(), isTrue, reason: '源文件不能被移动或删除');
+
+      // skip-existing 必须命中：再下一次不应该产生第二个文件。
+      final again = await service.downloadChapter(
+        sourceId: 'hanabi_manga',
+        mangaId: 'm_ext',
+        chapterId: 'c_ext',
+        images: [ChapterImage(url: Uri.file(outside.path).toString())],
+      );
+      expect(again.completedImages, 1);
+      final dir = Directory(File(saved).parent.path);
+      final pageFiles = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => !f.path.endsWith('.manifest.json'))
+          .toList();
+      expect(pageFiles.length, 1,
+          reason: '重下应命中 skip-existing，而不是再拷一份');
+    });
+
+    test('data: URI 的 image/avif 落盘为 .avif 而不是撒谎的 .jpg', () async {
+      // M-3：wu55comic_decoder 会产出 image/avif（`_mimeTypes[4]`）。
+      // 不认它就会写出一个名叫 .jpg 的 AVIF 文件，长按存图再把这个撒谎的
+      // 扩展名一路带进相册。
+      final service = ChapterCacheService(dio: mockDio);
+      final payload = Uint8List.fromList([1, 2, 3, 4]);
+      final dataUri = encodeDataUri(payload, 'image/avif');
+
+      final result = await service.downloadChapter(
+        sourceId: 'wu55comic',
+        mangaId: 'm_avif',
+        chapterId: 'c_avif',
+        images: [ChapterImage(url: dataUri)],
+      );
+
+      expect(result.completedImages, 1);
+      final saved =
+          await service.getImageFile('wu55comic', 'm_avif', 'c_avif', 0);
+      expect(saved, isNotNull, reason: '.avif 必须在扩展名白名单内，否则找不到');
+      expect(saved, endsWith('.avif'));
+      expect(await File(saved!).readAsBytes(), payload);
+    });
+
     test('file:// 源文件不存在时计入 failed', () async {
       final service = ChapterCacheService(dio: mockDio);
 
