@@ -90,6 +90,46 @@ class ChapterImage extends Equatable {
     hanabiRows,
     decryptFailed,
   ];
+
+  /// 复制并覆盖部分字段，未传入的字段原样透传。
+  ///
+  /// 存在的理由：手写全字段重建构造调用时，漏抄任何一个可选字段
+  /// **既不会编译报错、也不会有 analyze 警告**，只会静默丢字段
+  /// （例如漏抄 [hanabiTicket] 会让离线渲染永久失去解扰参数）。
+  /// 12 个字段里 11 个可选，这个风险是实打实的。
+  ///
+  /// 限制：采用 `参数 ?? this.字段` 实现，因此**无法把可空字段重置为 null**
+  /// （传 null 等同于「不覆盖」）。当前所有调用方都只做「保留原值 + 覆盖少数
+  /// 字段」，不需要置空；若将来确有置空需求，需改成 sentinel 写法。
+  ChapterImage copyWith({
+    String? url,
+    ScrambleType? scrambleType,
+    ImageResponseEncoding? responseEncoding,
+    Map<String, String>? headers,
+    int? scrambleId,
+    int? wu55BookId,
+    int? wu55PageNumber,
+    String? hanabiTicket,
+    String? hanabiNonce,
+    int? hanabiCols,
+    int? hanabiRows,
+    bool? decryptFailed,
+  }) {
+    return ChapterImage(
+      url: url ?? this.url,
+      scrambleType: scrambleType ?? this.scrambleType,
+      responseEncoding: responseEncoding ?? this.responseEncoding,
+      headers: headers ?? this.headers,
+      scrambleId: scrambleId ?? this.scrambleId,
+      wu55BookId: wu55BookId ?? this.wu55BookId,
+      wu55PageNumber: wu55PageNumber ?? this.wu55PageNumber,
+      hanabiTicket: hanabiTicket ?? this.hanabiTicket,
+      hanabiNonce: hanabiNonce ?? this.hanabiNonce,
+      hanabiCols: hanabiCols ?? this.hanabiCols,
+      hanabiRows: hanabiRows ?? this.hanabiRows,
+      decryptFailed: decryptFailed ?? this.decryptFailed,
+    );
+  }
 }
 
 class Chapter extends Equatable {

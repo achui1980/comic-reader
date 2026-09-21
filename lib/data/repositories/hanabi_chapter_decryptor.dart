@@ -5,6 +5,7 @@ import 'package:dio/dio.dart' show ResponseType;
 import 'package:flutter/foundation.dart';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
+import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
 import 'package:comic_reader/data/repositories/fetch_pipeline.dart';
@@ -50,6 +51,11 @@ class HanabiChapterDecryptor {
   /// failure (network error, decode error, or wasm error) — in the failure
   /// case the caller will attempt to render the original (still-scrambled)
   /// CDN URL, which will look garbled but at least won't crash the reader.
+  ///
+  /// 失败返回值额外带上 [ChapterImage.decryptFailed]，`downloadChapter` 靠它
+  /// 拒绝把乱码图落盘。注意「解扰参数缺失」（ticket/nonce/cols/rows 为 null）
+  /// **不**算解密失败：那时还没进解扰流程，无法确知字节是否乱码，标成 failed
+  /// 会在上游 parse 回归的场景里把本来可用的图拒掉。
   ///
   /// [mangaId], [chapterId] and [imageIndex] are only used as the on-disk
   /// cache key; when any of them is omitted the result is returned inline
@@ -114,7 +120,11 @@ class HanabiChapterDecryptor {
       final scrambledBytes = response.data as Uint8List;
 
       final decoded = await _decodeToRgba(scrambledBytes);
-      if (decoded == null) return chapterImage;
+      // 解码产不出 RGBA。必须打标记：否则返回的原始 CDN url 看起来是个
+      // 正常 http 图，downloadChapter 会成功下载并永久落盘乱码 webp，
+      // 而离线渲染对 hanabi 无重排手段（ticket/nonce/cols/rows 不进
+      // manifest），且 skip-existing 让重下也命中缓存 → 不可自愈。
+      if (decoded == null) return chapterImage.copyWith(decryptFailed: true);
 
       final ticket = base64Decode(ticketB64);
       final nonce = base64Decode(nonceB64);
@@ -134,7 +144,8 @@ class HanabiChapterDecryptor {
         decoded.width,
         decoded.height,
       );
-      if (pngBytes == null) return chapterImage;
+      // 同 `decoded == null`：编码失败同样确知手上是乱码，阻止落盘。
+      if (pngBytes == null) return chapterImage.copyWith(decryptFailed: true);
 
       if (cacheable) {
         await cache.saveImage(
@@ -162,11 +173,14 @@ class HanabiChapterDecryptor {
         // to the inline representation rather than returning a dead path.
       }
 
-      final dataUri = 'data:image/png;base64,${base64Encode(pngBytes)}';
-      return ChapterImage(url: dataUri, scrambleType: ScrambleType.none);
+      return ChapterImage(
+        url: encodeDataUri(pngBytes, 'image/png'),
+        scrambleType: ScrambleType.none,
+      );
     } catch (e) {
       debugPrint('HanabiChapterDecryptor failed: $e');
-      return chapterImage;
+      // 同上两处：保留「返回原 url」的降级显示，但阻止落盘。
+      return chapterImage.copyWith(decryptFailed: true);
     }
   }
 

@@ -168,6 +168,67 @@ void main() {
     },
   );
 
+  test('解密失败时打 decryptFailed 标记，且不在缓存里留下文件', () async {
+    // 让 CDN 返回一段不是有效图片的字节 → 解扰流程失败。
+    final mockHttpClient = MockHttpClient();
+    when(() => mockHttpClient.execute(any())).thenAnswer(
+      (_) async => Response<List<int>>(
+        requestOptions: RequestOptions(path: 'https://cdn.example.com/x.webp'),
+        data: const [0, 0, 0, 0, 0, 0, 0, 0],
+      ),
+    );
+
+    final tempDir =
+        await Directory.systemTemp.createTemp('hanabi_decrypt_fail');
+    final previous = ChapterCacheService.customDownloadDirectory;
+    ChapterCacheService.customDownloadDirectory = tempDir.path;
+    addTearDown(() async {
+      ChapterCacheService.customDownloadDirectory = previous;
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+
+    final pipeline = FetchPipeline(mockHttpClient);
+    final unscrambler = HanabiWasmUnscrambler();
+    final source = HanabiManga();
+    final cache = ChapterCacheService();
+    final decryptor = HanabiChapterDecryptor(
+      mockHttpClient,
+      pipeline,
+      unscrambler,
+      cache,
+    );
+
+    const input = ChapterImage(
+      url: 'https://cdn.example.com/x.webp',
+      scrambleType: ScrambleType.hanabi,
+      hanabiTicket: 't',
+      hanabiNonce: 'n',
+      hanabiCols: 4,
+      hanabiRows: 4,
+    );
+
+    final result = await decryptor.decrypt(
+      input,
+      source,
+      mangaId: 'm1',
+      chapterId: 'c1',
+      imageIndex: 0,
+    );
+
+    // 保留「返回原 url」的降级行为，渲染期继续显示乱码图（与改动前一致）
+    expect(result.url, input.url);
+    expect(result.scrambleType, ScrambleType.hanabi);
+    // 新增的标记：downloadChapter 看到它就拒绝落盘
+    expect(result.decryptFailed, isTrue);
+    // 缓存目录里不能有任何文件
+    expect(await cache.getImageFile('hanabi_manga', 'm1', 'c1', 0), isNull);
+    // 解扰参数必须原样透传 —— 手写全字段重建极易静默漏抄，这里守住它。
+    expect(result.hanabiTicket, input.hanabiTicket);
+    expect(result.hanabiNonce, input.hanabiNonce);
+    expect(result.hanabiCols, input.hanabiCols);
+    expect(result.hanabiRows, input.hanabiRows);
+  });
+
   test('decrypt returns the original image unchanged when scrambleType is not hanabi', () async {
     final mockHttpClient = MockHttpClient();
     final pipeline = FetchPipeline(mockHttpClient);
