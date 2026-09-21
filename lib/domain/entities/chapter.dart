@@ -49,6 +49,17 @@ class ChapterImage extends Equatable {
   /// Scramble grid row count, from metadata.scrambleInfo.rows.
   /// Only relevant when scrambleType == ScrambleType.hanabi.
   final int? hanabiRows;
+  /// 解密/解扰失败的标记。
+  ///
+  /// 花火解密失败时会退回原始 CDN URL 且 `scrambleType` 仍是
+  /// [ScrambleType.hanabi]，这种图是乱码 webp。若不打标记，
+  /// `downloadChapter` 看到的是一个正常的 http URL，会成功下载并**永久落盘**；
+  /// 而离线渲染只对 jmc 做重排，对 hanabi 无恢复手段（WASM 解扰所需的
+  /// ticket/nonce/cols/rows 不进 manifest）→ 静默数据污染，且
+  /// 「跳过已存在」会让重下也命中缓存，除非手动清缓存不可自愈。
+  ///
+  /// 该字段是 data 层内部信号：不进 manifest、不进备份、不影响渲染分支。
+  final bool decryptFailed;
 
   const ChapterImage({
     required this.url,
@@ -62,6 +73,7 @@ class ChapterImage extends Equatable {
     this.hanabiNonce,
     this.hanabiCols,
     this.hanabiRows,
+    this.decryptFailed = false,
   });
 
   @override
@@ -76,6 +88,7 @@ class ChapterImage extends Equatable {
     hanabiNonce,
     hanabiCols,
     hanabiRows,
+    decryptFailed,
   ];
 }
 
