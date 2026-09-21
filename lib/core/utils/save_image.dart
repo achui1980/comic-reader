@@ -21,6 +21,11 @@ final _log = Logger('saveImageToGallery');
 /// - `data:` — 解 base64 后保存，扩展名按 MIME 推导
 /// - `file://` — 拷贝到临时目录后保存，**源文件不会被删除**
 ///
+/// [sourceId] 用于对下载到的原始字节施加该来源自己的 raw-bytes 变换（例如
+/// 按站点解密图片）。**不传它，那些下发加密图的来源就会把密文写进相册。**
+/// 只有 `http(s)://` 分支需要它 —— `data:` 与 `file://` 拿到的字节在上游
+/// （`ChapterImagePipeline` / 离线缓存）已经是解密后的成品。
+///
 /// 已知局限：jmc 与 wu55 的图在这一层仍是切片乱序的，像素重排发生在
 /// 渲染期（`JmcUnscramblePainter`），本函数签名里没有 scrambleType，
 /// 拿不到重排所需信息。这不是本次改动引入的回归。

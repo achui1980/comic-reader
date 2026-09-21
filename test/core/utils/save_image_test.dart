@@ -26,6 +26,10 @@ void main() {
   late Directory tempDir;
   // Gal 走 platform channel，记录它收到的路径以便断言。
   final galCalls = <String>[];
+  // putImage 被调用**当时**文件的真实内容。handler 执行的这一刻是 temp 文件
+  // 唯一还存在的时刻（实现里 putImage 之后才 delete），所以这是唯一能验证
+  // 「交给相册的字节确实是期望 payload」的位置；读不到就说明实现没落盘。
+  final galBytes = <Uint8List>[];
 
   const galChannel = MethodChannel('gal');
 
@@ -33,10 +37,13 @@ void main() {
     tempDir = await Directory.systemTemp.createTemp('save_image_test');
     PathProviderPlatform.instance = _FakePathProvider(tempDir.path);
     galCalls.clear();
+    galBytes.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(galChannel, (call) async {
       if (call.method == 'putImage') {
-        galCalls.add((call.arguments as Map)['path'] as String);
+        final p = (call.arguments as Map)['path'] as String;
+        galCalls.add(p);
+        galBytes.add(await File(p).readAsBytes());
         return null;
       }
       return null;
@@ -59,6 +66,8 @@ void main() {
       expect(galCalls, hasLength(1));
       // url.contains('.png') 对 data URI 恒为 false，原实现会存成 .jpg
       expect(galCalls.single, endsWith('.png'));
+      // 核心语义：存进相册的字节必须就是解出来的 payload
+      expect(galBytes.single, payload);
     });
 
     test('畸形 data: URI 返回 false 而不是抛异常', () async {
@@ -79,6 +88,8 @@ void main() {
 
       expect(ok, isTrue);
       expect(galCalls, hasLength(1));
+      // 核心语义：拷到 temp 的那份必须与源文件逐字节一致
+      expect(galBytes.single, payload);
       // 这是整个改动里唯一可能丢用户数据的点：delete 只能作用于 temp 副本
       expect(await src.exists(), isTrue);
       expect(await src.readAsBytes(), payload);
@@ -108,6 +119,9 @@ void main() {
 
       await saveImageToGallery(Uri.file(src.path).toString());
 
+      // 双边断言：galBytes 有记录 ⇒ putImage 当时文件确实存在（handler 读到了内容），
+      // 再配合 exists() 为 false 才能证明「写了又删」，而非「从未创建」。
+      expect(galBytes, hasLength(1));
       expect(await File(galCalls.single).exists(), isFalse);
     });
   });
