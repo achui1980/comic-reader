@@ -82,44 +82,6 @@ ChapterImage resolveScrambleFromManifest(
   );
 }
 
-/// Result of a [ChapterCacheService.downloadChapter] call.
-///
-/// - [cancelled]: `true` if the download was aborted via [CancelToken]
-///   cancellation before every image was attempted. When `true`,
-///   [completedImages] and [failedImageIndexes] only reflect the images
-///   that were already processed or already given up on by the time
-///   cancellation took effect; images the scheduler never reached are
-///   counted in neither.
-///   **`cancelled == true` does NOT imply [failedImageIndexes] is empty.**
-///   In a chapter that mixes http and non-http URIs, the http images
-///   report cancellation as a `DioException` (which is what sets this
-///   flag), while non-http images that saw the already-cancelled token
-///   were recorded as failed instead (source 2 below). So the two signals
-///   can be true at once, and a consumer that branches on `cancelled`
-///   first (as `download_manager.dart` does, mapping it to `paused`) will
-///   silently ignore a non-empty [failedImageIndexes] in that case.
-/// - [completedImages]: the count of images that were **successfully**
-///   downloaded (or already present on disk from a previous run). This
-///   does NOT include images given up on for any reason. In the
-///   non-cancelled case,
-///   `completedImages == images.length - failedImageIndexes.length`.
-///   When [cancelled] is `true` that identity does not hold: the sum of
-///   the two can be less than `images.length`.
-/// - [failedImageIndexes]: sorted indexes of images that were given up on.
-///   The list has two sources that callers **cannot** tell apart from it:
-///   1. **http URIs that failed every attempt** — 1 initial attempt plus
-///      retries, up to [ChapterCacheService]'s internal max retry count.
-///   2. **non-http URIs (`data:`, `file://`) and pre-download rejections,
-///      given up on after one or zero attempts with no retry** — an image
-///      flagged [ChapterImage.decryptFailed] (refused before any write,
-///      zero attempts); an empty url; a malformed `data:` payload or a
-///      missing `file://` source (one attempt); and any image whose turn
-///      came up when the [CancelToken] was already cancelled (zero
-///      attempts, and the case that can coexist with [cancelled]).
-///   Two consequences for consumers: a non-empty list does **not** imply
-///   the network was ever reached, and "N images failed" UI text (e.g.
-///   `download_drawer.dart`) may be counting images that were deliberately
-///   skipped or cancelled rather than genuinely attempted and failed.
 /// MethodChannel bridging to `macos/Runner/DownloadDirectoryBookmark.swift`.
 ///
 /// Used to persist/resolve a macOS App Sandbox security-scoped bookmark for
@@ -182,6 +144,44 @@ Future<String?> resolveDownloadDirectoryBookmark() async {
   return _downloadBookmarkChannel.invokeMethod<String>('resolveBookmark');
 }
 
+/// Result of a [ChapterCacheService.downloadChapter] call.
+///
+/// - [cancelled]: `true` if the download was aborted via [CancelToken]
+///   cancellation before every image was attempted. When `true`,
+///   [completedImages] and [failedImageIndexes] only reflect the images
+///   that were already processed or already given up on by the time
+///   cancellation took effect; images the scheduler never reached are
+///   counted in neither.
+///   **`cancelled == true` does NOT imply [failedImageIndexes] is empty.**
+///   In a chapter that mixes http and non-http URIs, the http images
+///   report cancellation as a `DioException` (which is what sets this
+///   flag), while non-http images that saw the already-cancelled token
+///   were recorded as failed instead (source 2 below). So the two signals
+///   can be true at once, and a consumer that branches on `cancelled`
+///   first (as `download_manager.dart` does, mapping it to `paused`) will
+///   silently ignore a non-empty [failedImageIndexes] in that case.
+/// - [completedImages]: the count of images that were **successfully**
+///   downloaded (or already present on disk from a previous run). This
+///   does NOT include images given up on for any reason. In the
+///   non-cancelled case,
+///   `completedImages == images.length - failedImageIndexes.length`.
+///   When [cancelled] is `true` that identity does not hold: the sum of
+///   the two can be less than `images.length`.
+/// - [failedImageIndexes]: sorted indexes of images that were given up on.
+///   The list has two sources that callers **cannot** tell apart from it:
+///   1. **http URIs that failed every attempt** — 1 initial attempt plus
+///      retries, up to [ChapterCacheService]'s internal max retry count.
+///   2. **non-http URIs (`data:`, `file://`) and pre-download rejections,
+///      given up on after one or zero attempts with no retry** — an image
+///      flagged [ChapterImage.decryptFailed] (refused before any write,
+///      zero attempts); an empty url; a malformed `data:` payload or a
+///      missing `file://` source (one attempt); and any image whose turn
+///      came up when the [CancelToken] was already cancelled (zero
+///      attempts, and the case that can coexist with [cancelled]).
+///   Two consequences for consumers: a non-empty list does **not** imply
+///   the network was ever reached, and "N images failed" UI text (e.g.
+///   `download_drawer.dart`) may be counting images that were deliberately
+///   skipped or cancelled rather than genuinely attempted and failed.
 class ChapterDownloadResult {
   final bool cancelled;
   final int completedImages;
