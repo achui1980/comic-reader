@@ -210,8 +210,14 @@ class _MangaImageState extends State<MangaImage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('正在保存...')),
       );
+      // 本地缓存命中时直接读盘，省一次网络；离线状态下也能保存。
+      // 包成 file:// URI 而不是传裸路径，是为了落到 saveImageToGallery
+      // 的 file 分支（ImageUriKind 没有「裸路径」这一类）。
+      final saveUrl = _localPath != null
+          ? Uri.file(_localPath!).toString()
+          : widget.image.url;
       final success = await saveImageToGallery(
-        widget.image.url,
+        saveUrl,
         headers: widget.image.headers,
         responseEncoding: widget.image.responseEncoding,
         sourceId: widget.sourceId,
