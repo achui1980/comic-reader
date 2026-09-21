@@ -179,6 +179,8 @@
 
 至此 `ROADMAP.md` #23 / mihon-gap 1.2 的备份 key 缺口关闭。
 
+> **实施后补记（评审 I-1）**：上面这句在实施当时并不成立。全仓 LocalStorage key 共 **11** 个，本设计只补到 8 个，第 11 项 `ai_config`（`lib/core/ai/ai_config.dart:148`）既不在包含列表也不在排除列表里，属于漏项。它已在后续修复中补进 `storageKeys`：`AiConfig.toJson()` 只序列化 `enabled`/`provider`/`baseUrl`/`model`，API key 走 SecureStore 的独立 key `ai_api_key`，因此它是纯非密配置，与 `reading_timeline` 同性质。同时新增 `BackupService.intentionallyExcludedKeys`，把「故意排除」从注释里的口头承诺变成可测的代码事实。**这句话现在才成立。**
+
 mihon-gap 计划里的「导入后孤儿清理」（剔除 favorites 里指向不存在 category 的 `categoryIds`）**不在本设计范围**，留给 WebDAV 那一摊。
 
 `ROADMAP.md:135` 写的「补 categories/auth/download_tasks/reading_timeline」与 mihon-gap 计划「明确不加 auth 和 download_tasks」互相矛盾，`:137` 的注解已裁定以 mihon-gap 计划为准，本设计遵循该裁定：**不加 `auth`（含凭据）与 `download_tasks`（本机瞬时状态）**。
@@ -201,6 +203,8 @@ mihon-gap 计划里的「导入后孤儿清理」（剔除 favorites 里指向�
 `_storageKeys` 从 2026-08-11 漏 `reading_timeline` 至今，不是没人注意，是**现有测试结构上不可能发现**：`backup_service_test.dart:31-37` 只断言「这 7 个 key 存在」，加第 8 项仍然绿；`:63-71` 的 null 省略循环同理。
 
 因此：把 `_storageKeys` 暴露成可测常量，用 `unorderedEquals` 断言它**恰好等于**预期集合。这是唯一一条防未来回归的断言，其余测试都只验证本次改动。
+
+> **实施后补记（评审 I-2）**：`unorderedEquals` 这个方案本身也不够 —— 它断言的是「`storageKeys` 恰好等于**另一份硬编码列表**」，结构上依然抓不住「新加了一个 store 却忘了加进备份」，而那正是 `reading_timeline` 漏半年、`ai_config` 漏到评审才被发现的成因（两份列表一起改，测试照绿）。已改成**扫描式**：测试去扫 `lib/data/local` + `lib/core/ai` 下的 key 常量声明（`static const _key = '…'` / `_storeKey` / `_timelineKey`，跳过名字里含 `Secure` 的 SecureStore key），断言每个扫到的 key 要么在 `storageKeys`、要么在 `intentionallyExcludedKeys`，失败信息直接指出是哪个 key 在哪一行没表态；并反向断言扫描能看到所有已声明的 key，防止扫描规则过时后门禁静默失效。
 
 ### 7.2 各目标
 
@@ -227,7 +231,7 @@ mihon-gap 计划里的「导入后孤儿清理」（剔除 favorites 里指向�
 
 ## 8. 已知局限
 
-以下四项是本设计有意不解决的，逐条说明为什么这不构成回归。
+以下十一项是本设计有意不解决的，逐条说明为什么这不构成回归。8.1–8.4 是设计阶段就识别到的；8.5–8.11 是实施完成后的整支代码评审补记（评审结论见下，其中 8.8 对评审原始表述做了事实纠正）。
 
 ### 8.1 jmc / wu55 长按保存仍得到切片乱序图
 
@@ -248,6 +252,64 @@ wu55 的 `data:` URI 里装的是切片乱序的 JPEG，jmc 下载的原始 http
 ### 8.4 真机未验证
 
 花火从未在真机上跑过（`todolist.md` 明确记录），wu55 的 `data:` 路径同理。单测能证明「给 `data:` 会落盘」，不能证明「手机上花火下载好了」。这是**验收缺口**，不假装测试覆盖。
+
+### 8.5 非 http 分支的写盘失败不可重试
+
+`chapter_cache_service.dart` 的 `data` / `file` 两条新分支没有重试循环：`saveImage` 或 `File.copy` 抛 `FileSystemException`（磁盘满、权限不足、外部存储被拔出）时**一次即判 failed**，而 http 路径有 `_maxImageRetries = 2`（共 3 次尝试）。
+
+对 `decodeDataUri` 的 `FormatException` **不重试是对的** —— 同一个 `data:` 字符串再解 100 次还是同样失败，那是确定性失败，重试只是浪费时间。少掉重试的是**瞬时性**的写盘失败：磁盘一时写满、权限一时被系统收回，http 路径会再试两次、非 http 分支不会。
+
+代价有限（用户手动重下即可，`failedImageIndexes` 会正确上报），但这是 http 与非 http 两条路径之间一处真实的健壮性不对称。要修需把重试循环按「异常是否瞬时」分类抽出来，属独立项。
+
+### 8.6 花火解扰参数缺失时**故意**不打 `decryptFailed`
+
+`hanabi_chapter_decryptor.dart:76-78` 的参数缺失返回点（`hanabiTicket` / `hanabiNonce` / `hanabiCols` / `hanabiRows` 任一为 null）直接 `return chapterImage`，**不置 `decryptFailed`**。这与 `:127` / `:148` / `:183` 三个真·失败点的处理不同，是刻意的。
+
+理由：参数缺失意味着**根本没进入解扰流程**，无法确知那张图的字节是否乱码。这种情形最可能的成因是上游 parse 回归（`hanabi_manga.dart` 没解析出 ticket/nonce 却仍把 `scrambleType` 标成 `hanabi`），此时图很可能是正常可用的；若在这里标 failed，会把一批可用的图直接拒掉，把一个「元数据解析退化」放大成「整章下载失败」。
+
+正确修法是修上游 —— 让 `hanabi_manga.dart` 在拿不到解扰参数时就不要标 `ScrambleType.hanabi`，属另一个任务。
+
+**后果**：参数缺失路径下的花火图仍会落盘乱码 webp。本设计只关闭了「解扰流程跑了但失败」这一类，不关闭「压根没跑」这一类。
+
+### 8.7 Windows 路径分隔符与 `file` 分支的自拷贝风险
+
+`_chapterDir` 用 `/` 拼接路径，而 `Uri.toFilePath()` 在 Windows 上返回 `\` 分隔的路径。于是 `file` 分支里的 `srcPath.startsWith('$dir/')` 在 Windows 上**必然为 false**（一边混着 `/`、一边全是 `\`），即使源文件确实就在目标章节目录里也判成「在目录外」→ 走到 `copy('$dir/$baseName$ext')` → Windows 容忍 `/` 作分隔符 → 目标路径解析出来**可能就是源文件自己** → `File.copy` 把文件拷到自身（sharing violation，或最坏情况下先截断再读、把文件清成 0 字节）。
+
+实际不可达：skip-existing 循环同样用混合分隔符拼路径、Windows 同样容忍 `/`，所以它会**先**命中并 `return`，永远走不到 `file` 分支。但这条「不可达」的成立条件是源文件扩展名落在扩展名白名单内 —— 白名单之外的扩展名会让 skip-existing 也失配（见 8.8 与 I-3 的修复）。
+
+记录它是因为真实代价比「多做一次多余拷贝」严重得多，而不是因为它今天会发生。
+
+### 8.8 `file` 分支「只补 manifest 不拷贝」那条路径在生产不可达，且现有测试并不真的覆盖它
+
+`srcPath` 落在 `$dir/` 内，意味着源文件名就是 `$dir/0000.<ext>` —— 而那正是 skip-existing 循环要找的文件名，它必先命中并 `return`。所以这条 `if (!srcPath.startsWith(...))` 为 false 的分支在生产里走不到。
+
+需要纠正评审的原始表述（「零测试覆盖」）：`test/data/local/chapter_cache_service_test.dart:212` 有一个名为「`file://` URI 源文件已在目标章节目录内时只补 manifest，不拷贝」的用例，所以并非没人写过测试。但那个用例构造的前提（先 `saveImage` 造出 `0000.png`，再拿 `getImageFile` 的返回值包成 `file://`）恰好也满足 skip-existing 的命中条件，于是它**实际走的是 skip-existing 路径**，断言（completedImages==1 / 没打网络 / 字节未变）在两条路径下都成立，区分不开。
+
+结论：这条分支**事实上**没有有效覆盖，且测试之所以覆盖不到，与生产之所以到不了是同一个原因。它是纯正确性兜底。
+
+### 8.9 缓存命中导流进 `file` 分支后，`.webp` / `.gif` 扩展名首次暴露给 `Gal.putImage`
+
+改动前，长按存图恒定走 http 分支，扩展名由 `url.contains('.png') ? 'png' : 'jpg'` 决定 —— 也就是永远只交付 `.jpg` 或 `.png` 给 `Gal`。改动后（`manga_image.dart` 优先用 `_localPath` 包成 `file://`），缓存命中时扩展名取自缓存文件名，而缓存文件名的扩展名由 `_extensionFromContentType` 决定，会产出 `.webp` / `.gif`。
+
+两种可能：若 `Gal` 对这两种格式更严格，用户会看到一个**本次改动新引入**的「保存失败」（且只在缓存命中时出现，不命中时仍走 http 分支恒为 jpg/png，症状因此看着很随机）；若 `Gal` 接受，新行为其实比旧的更正确 —— 扩展名终于对得上字节内容。
+
+**需真机验证**，单测给 `Gal` 挂的是 mock method channel，恒定接受，测不出这件事。
+
+### 8.10 `manga_image.dart` 与 `Wu55ChapterDecryptor.decrypt()` 零测试覆盖
+
+全仓 `test/` 下没有任何测试 `import` `manga_image.dart`（有测试的是它旁边的 `manga_image_loader.dart`）。本设计对 `manga_image.dart` 的三处改动 —— 长按存图优先用 `_localPath`、`data:` 解码改调 `decodeDataUri`、`file://` 路径转换改调 `filePathFromUri` —— 全部只靠静态核验，没有任何自动化断言守着。
+
+`Wu55ChapterDecryptor` 同理：它只在 `chapter_image_pipeline_hanabi_test.dart:85` / `:182` 被 `new` 出来当 `ChapterImagePipeline` 的构造参数，那两个用例喂的都是 hanabi 图，`decrypt()` 一次都没被调到。而 wu55 正是本设计 `data:` 分支的主要生产者。
+
+（7.4 已把「给 `wu55_chapter_decryptor.dart` 补单测」排除在范围外，这里补记的是**后果**：`data:` 分支的上游至今没有测试保证它产出的是什么。）
+
+### 8.11 只阻止新的乱码图落盘，不治愈存量污染
+
+`decryptFailed` 检查的位置在 skip-existing **之后**（4.1 节强制的顺序，对新下载是正确的 —— 花火 native 场景下 `getChapter` 的解密副作用已经把 PNG 写进同一路径，那是花火下载目前唯一能成功的机制）。
+
+代价：旧版本已经落盘的乱码 webp 仍会被 skip-existing 命中、补上 manifest、`completed++`、报成功。本设计**没有**迁移路径、没有清理路径、也没有任何检测手段能把「已在盘上的乱码图」认出来（判定所需的 ticket/nonce/cols/rows 不进 manifest）。受影响用户只能手动清缓存。
+
+这是 1.2 节那条隐患的一半：新污染止住了，存量污染留着。
 
 ## 9. 明确不在范围
 

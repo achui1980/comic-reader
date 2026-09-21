@@ -132,9 +132,10 @@
   - 加 `flutter_localizations` + arb；`app.dart` 接 `localizationsDelegates`/`supportedLocales`
   - 外部化 `presentation/` 硬编码中文串（中/英至少）
 - [ ] **#23 云同步 WebDAV**
-  - 扩 `backup_service._storageKeys` 补 categories/auth/download_tasks/reading_timeline
-  - 版本迁移 + merge 策略；包 WebDAV/坚果云（复用 export/import string 缝隙）
+  - [x] 扩 `backup_service.storageKeys`（2026-09-20 完成）：补齐 categories / work_groups / ai_metadata / reading_timeline / ai_config，并新增 `intentionallyExcludedKeys` 明确排除 `auth`（含凭据，走 SecureStore）与 `download_tasks`（本机瞬时状态）。完备性由 `test/data/local/backup_service_test.dart` 的扫描式断言守着（扫 `lib/data/local` + `lib/core/ai` 的 key 常量声明，未表态即红）。
+  - 版本迁移 + merge 策略；包 WebDAV/坚果云（复用 export/import string 缝隙）**（未做）**
   - ⚠️ **第一条与 `docs/plans/2026-08-11-mihon-gap-improvement-plan.md` 阶段 1.2 重叠**。那份计划会先把 `_storageKeys` 补齐（categories / work_groups / ai_metadata / reading_timeline，并在恢复时清理孤儿 `categoryIds`），且明确**不加** `auth`（含凭据，走 SecureStore）和 `download_tasks`（本机瞬时状态）。做 #23 时按那份的结论走，只补版本迁移 + merge + WebDAV 传输层。
+  - ⚠️ 上一条里的「恢复时清理孤儿 `categoryIds`」**仍未做**，见 `docs/superpowers/specs/2026-09-20-non-http-uri-download-save-design.md` §6.1 / §9：它被明确留给 WebDAV 这一摊。
 - [x] **#24 拆上帝文件**
   - `manga_image.dart`(730) / `settings_screen.dart`(719) / `manga_repository_impl.dart`(713)
   - 已完成（2026-07-29）：拆分为 `manga_image.dart`(313行)+4个新文件、`settings_screen.dart`(55行)+9个section文件、`manga_repository_impl.dart`(130行)+4个新文件（含 getChapter/getChapterStream 共用逻辑去重）

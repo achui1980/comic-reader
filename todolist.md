@@ -25,16 +25,19 @@
 
 > 第 3、4 项是 **native-only 功能**（`ChapterCacheService` 与相册保存在 web 上是 no-op），所以桌面调试时不容易察觉，但在手机上是核心路径，必挂。**移动端应作为最高优先级。**
 
-- [ ] **3. 花火/wu55 章节下载是坏的** 📱手机必踩
+- [x] **3. 花火/wu55 章节下载是坏的** 📱手机必踩 — 已修（2026-09-20，⚠️**真机未验证**）
   - 位置：`lib/data/local/chapter_cache_service.dart:414-537` `downloadChapter`
   - 对每页无脑 `_dio.get(ImageProxy.url(url))`，而 `getChapter` 返回 `data:image/png;base64,...`（P0-2 完成后是 `file://`）→ dio 不支持这两种协议 → 每页 3 次重试后全部 failed。commit e30d8f4 只修了 `manga_image_loader` 的 precache 路径。
   - 改法：加 `data:` 分支（base64Decode 后直接 saveImage）**和 `file://` 分支**（若源文件已在缓存目标位置则直接跳过）。
   - 调用链：`download_manager.dart:276-291` → `_repository.getChapter()` → `_cacheService.downloadChapter(images: ...)`。
+  - 已按上述改法实施，见 `docs/superpowers/specs/2026-09-20-non-http-uri-download-save-design.md` §4。单测覆盖 `data:` / `file://` / 空 url / 取消 / 源文件缺失五种情形并断言不打网络。**仅单测通过，花火与 wu55 的真机下载从未验证**（该 spec §8.4）。
 
-- [ ] **4. 长按保存到相册是坏的** 📱手机必踩
+- [x] **4. 长按保存到相册是坏的** 📱手机必踩 — 已修（2026-09-20，⚠️**真机未验证**）
   - 位置：`lib/core/utils/save_image.dart` `saveImageToGallery`
   - 裸 `Dio().get(url)`，无 `data:` / `file://` 分支 → 花火与 wu55 保存必然失败。
   - 调用点：`manga_image.dart` 的长按菜单。
+  - 已加 `data:` / `file://` 两条分支（`file://` 分支严格不删源文件），扩展名改按 MIME / 缓存文件名推导；调用点改为缓存命中时优先用 `_localPath`，省一次网络并支持离线保存。见该 spec §5。
+  - 遗留：jmc / wu55 存出的仍是切片乱序图（重排在渲染期，本函数签名拿不到 `scrambleType`，spec §8.1）；缓存命中时 `.webp` / `.gif` 扩展名首次暴露给 `Gal.putImage`，是否被接受**需真机验证**（spec §8.9）。
 
 - [ ] **5. `extractHanabiChapters` 括号计数会崩**
   - 位置：`lib/data/sources/hanabi_manga.dart`（代码内自带 `KNOWN LATENT RISK` 注释）
@@ -58,8 +61,10 @@
   - 后果：不走项目代理设置 / CORS proxy / 超时 / 重试。手机网络下该域名不可达 → **花火完全不可用**，且叠加第 9 项后用户只看到花屏无提示。web 上大概率 CORS 失败。
   - 改法（推荐）：把 45KB 的 `reader.wasm` 打成 Flutter asset —— `test/fixtures/hanabi/reader.wasm` 已有现成文件，且 `WasmRunLibrary.setUp(isFlutter: true, loadAsset: rootBundle.load)` 已经接好 `rootBundle`。退一步：走项目 `HttpClient` 并落盘缓存（带长度或 ETag 校验）。
 
-- [ ] **9. 解密失败静默返回乱码图** 📱手机必踩（配合第 8 项）
+- [ ] **9. 解密失败静默返回乱码图** 📱手机必踩（配合第 8 项）— 部分已修（2026-09-20）
   - 只 `debugPrint` 后把原始乱码 WebP 抛给用户看花屏。应区分网络失败（可重试）与 WASM 失败，并给出可见提示。
+  - 已修的部分：`ChapterImage` 新增 `decryptFailed` 标记，花火解密失败时置位，`downloadChapter` 见到即计入 `failedImageIndexes` 并**一个字节不落盘** → 不再永久污染缓存（重下会真的重下）。见 `docs/superpowers/specs/2026-09-20-non-http-uri-download-save-design.md` §6.2。
+  - **仍未修**：① 渲染期行为未变 —— 仍返回原 url，用户照旧看到乱码图，没有任何可见提示，也没有区分网络失败 / WASM 失败；② 解扰参数缺失（ticket/nonce/cols/rows 任一为 null）的路径**故意**不打标记，那类图仍会落盘乱码 webp，正确修法在上游 `hanabi_manga.dart`（spec §8.6）；③ 旧版本已落盘的乱码图不治愈，skip-existing 仍会命中并报成功，需手动清缓存（spec §8.11）。
 
 - [ ] **10. 搜索分页 / 会话状态边界**
   - `items_per_page: 24` 硬编码且 `parseSearch` 不返回 hasMore（4207b9a 的 spinner 修复是 workaround）→ 用「返回条数 < 24 ⇒ hasMore=false」根治。
