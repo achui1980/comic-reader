@@ -1,18 +1,29 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart' show kIsWeb;
+
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:gal/gal.dart';
+import 'package:logging/logging.dart';
 import 'package:path_provider/path_provider.dart';
+
 import 'package:comic_reader/core/utils/image_response_decoder.dart';
+import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/data/sources/source_image_transform.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
-/// Save an image from URL to device gallery.
+final _log = Logger('saveImageToGallery');
+
+/// 把图片保存到系统相册。
 ///
-/// [sourceId] is used to apply the owning source's raw-bytes transform (e.g.
-/// per-site image decryption); without it, sources that serve encrypted images
-/// would write ciphertext to the gallery.
+/// 支持三种 URL 形态（见 `core/utils/image_uri.dart`）：
+/// - `http(s)://` — 下载后保存（原有行为，未改动）
+/// - `data:` — 解 base64 后保存，扩展名按 MIME 推导
+/// - `file://` — 拷贝到临时目录后保存，**源文件不会被删除**
+///
+/// 已知局限：jmc 与 wu55 的图在这一层仍是切片乱序的，像素重排发生在
+/// 渲染期（`JmcUnscramblePainter`），本函数签名里没有 scrambleType，
+/// 拿不到重排所需信息。这不是本次改动引入的回归。
 Future<bool> saveImageToGallery(
   String url, {
   Map<String, String>? headers,
@@ -21,32 +32,81 @@ Future<bool> saveImageToGallery(
 }) async {
   if (kIsWeb) return false;
 
+  final kind = classifyImageUri(url);
+  if (kind == ImageUriKind.empty) {
+    _log.warning('Refusing to save empty image url');
+    return false;
+  }
+
   try {
-    final dio = Dio();
-    final response = await dio.get<List<int>>(
-      url,
-      options: Options(
-        responseType: ResponseType.bytes,
-        headers: headers,
-      ),
-    );
+    final Uint8List bytes;
+    final String ext;
 
-    final bytes = applySourceImageTransform(
-      decodeImageResponseBytes(
-        Uint8List.fromList(response.data!),
-        responseEncoding,
-      ),
-      sourceId,
-    );
+    switch (kind) {
+      case ImageUriKind.data:
+        bytes = decodeDataUri(url);
+        ext = _extensionFromMimeType(mimeTypeFromDataUri(url));
+      case ImageUriKind.file:
+        final srcPath = filePathFromUri(url);
+        final srcFile = File(srcPath);
+        if (!await srcFile.exists()) {
+          _log.warning('Source file missing: $srcPath');
+          return false;
+        }
+        bytes = await srcFile.readAsBytes();
+        ext = _extensionFromPath(srcPath);
+      case ImageUriKind.http:
+        final dio = Dio();
+        final response = await dio.get<List<int>>(
+          url,
+          options: Options(
+            responseType: ResponseType.bytes,
+            headers: headers,
+          ),
+        );
+        bytes = applySourceImageTransform(
+          decodeImageResponseBytes(
+            Uint8List.fromList(response.data!),
+            responseEncoding,
+          ),
+          sourceId,
+        );
+        ext = url.contains('.png') ? 'png' : 'jpg';
+      case ImageUriKind.empty:
+        return false; // 上面已提前返回，编译器要求穷尽
+    }
+
+    // 三条分支统一在这里落 temp 文件并交给 Gal。
+    // 关键：delete 只作用于这个 temp 文件 —— file:// 分支的源文件是用户的
+    // 离线缓存，绝不能被这条 delete 触及，所以先拷贝而不是零拷贝直传。
     final dir = await getTemporaryDirectory();
-    final ext = url.contains('.png') ? 'png' : 'jpg';
-    final file = File('${dir.path}/save_${DateTime.now().millisecondsSinceEpoch}.$ext');
+    final file =
+        File('${dir.path}/save_${DateTime.now().millisecondsSinceEpoch}.$ext');
     await file.writeAsBytes(bytes);
-
     await Gal.putImage(file.path);
     await file.delete();
     return true;
-  } catch (_) {
+  } catch (e) {
+    // 本函数唯一入口是阅读器长按菜单，原实现 `catch (_)` 吞掉一切、
+    // 用户只看到「保存失败」且无任何可诊断信息。新增三条分支各有独立
+    // 失败模式（FormatException / FileSystemException / Gal 拒收），必须留日志。
+    _log.warning('Failed to save image to gallery ($kind): $e');
     return false;
   }
+}
+
+String _extensionFromMimeType(String? mimeType) {
+  if (mimeType == null) return 'jpg';
+  final lower = mimeType.toLowerCase();
+  if (lower.contains('png')) return 'png';
+  if (lower.contains('webp')) return 'webp';
+  if (lower.contains('gif')) return 'gif';
+  return 'jpg';
+}
+
+String _extensionFromPath(String path) {
+  final dotIdx = path.lastIndexOf('.');
+  final slashIdx = path.lastIndexOf('/');
+  if (dotIdx <= slashIdx || dotIdx < 0) return 'jpg';
+  return path.substring(dotIdx + 1);
 }
