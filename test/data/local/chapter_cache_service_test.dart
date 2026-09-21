@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
@@ -128,6 +129,201 @@ void main() {
       );
       expect(result.completedImages, 1);
       expect(result.failedImageIndexes, isEmpty);
+    });
+  });
+
+  group('ChapterCacheService.downloadChapter 非 http URI', () {
+    test('data: URI 直接落盘，完全不打网络', () async {
+      final service = ChapterCacheService(dio: mockDio);
+      final payload = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 1, 2, 3]);
+
+      final result = await service.downloadChapter(
+        sourceId: 'wu55comic',
+        mangaId: 'm1',
+        chapterId: 'c1',
+        images: [
+          ChapterImage(
+            url: encodeDataUri(payload, 'image/png'),
+            scrambleType: ScrambleType.wu55,
+            wu55BookId: 42,
+            wu55PageNumber: 1,
+          ),
+        ],
+      );
+
+      expect(result.cancelled, isFalse);
+      expect(result.completedImages, 1);
+      expect(result.failedImageIndexes, isEmpty);
+
+      // 断言「没打网络」比断言「成功了」更重要：data: 走到 dio 也可能
+      // 凑巧被包装成 DioException 而只计入 failed，看起来像正常失败。
+      verifyNever(
+        () => mockDio.get<List<int>>(
+          any(),
+          options: any(named: 'options'),
+          cancelToken: any(named: 'cancelToken'),
+        ),
+      );
+
+      // 扩展名由 mimeTypeFromDataUri 推出的 image/png 决定，不是默认的 .jpg
+      final saved = await service.getImageFile('wu55comic', 'm1', 'c1', 0);
+      expect(saved, isNotNull);
+      expect(saved, endsWith('.png'));
+      expect(await File(saved!).readAsBytes(), payload);
+    });
+
+    test('data: URI 落盘时原样保留 scrambleType，不硬写 none', () async {
+      final service = ChapterCacheService(dio: mockDio);
+
+      await service.downloadChapter(
+        sourceId: 'wu55comic',
+        mangaId: 'm1',
+        chapterId: 'c1',
+        images: [
+          ChapterImage(
+            url: encodeDataUri(Uint8List.fromList([1, 2, 3]), 'image/jpeg'),
+            scrambleType: ScrambleType.wu55,
+          ),
+        ],
+      );
+
+      final manifest =
+          await service.readScrambleManifest('wu55comic', 'm1', 'c1');
+      expect(manifest, isNotNull);
+      // 写 none 会让离线渲染不做切片重排 → 用户看到乱序图
+      expect((manifest!['0000'] as Map)['scrambleType'], 'wu55');
+    });
+
+    test('畸形 data: URI 计入 failed 而不是让整章抛异常', () async {
+      final service = ChapterCacheService(dio: mockDio);
+
+      final result = await service.downloadChapter(
+        sourceId: 'wu55comic',
+        mangaId: 'm1',
+        chapterId: 'c1',
+        images: const [ChapterImage(url: 'data:image/png;base64')], // 无逗号
+      );
+
+      expect(result.cancelled, isFalse);
+      expect(result.completedImages, 0);
+      expect(result.failedImageIndexes, [0]);
+    });
+
+    test('file:// URI 源文件已在目标章节目录内时只补 manifest，不拷贝', () async {
+      final service = ChapterCacheService(dio: mockDio);
+      final payload = Uint8List.fromList([7, 7, 7]);
+
+      // 先用 saveImage 造出一个「已在缓存里」的文件，模拟花火解密副作用
+      await service.saveImage(
+        'hanabi_manga', 'm1', 'c1', 0, payload,
+        contentType: 'image/png',
+        scrambleType: ScrambleType.none,
+      );
+      final existing =
+          await service.getImageFile('hanabi_manga', 'm1', 'c1', 0);
+      expect(existing, isNotNull);
+
+      final result = await service.downloadChapter(
+        sourceId: 'hanabi_manga',
+        mangaId: 'm1',
+        chapterId: 'c1',
+        images: [ChapterImage(url: Uri.file(existing!).toString())],
+      );
+
+      expect(result.completedImages, 1);
+      expect(result.failedImageIndexes, isEmpty);
+      verifyNever(
+        () => mockDio.get<List<int>>(
+          any(),
+          options: any(named: 'options'),
+          cancelToken: any(named: 'cancelToken'),
+        ),
+      );
+      expect(await File(existing).readAsBytes(), payload);
+    });
+
+    test('file:// URI 源文件在章节目录外时拷贝进来', () async {
+      final service = ChapterCacheService(dio: mockDio);
+      final payload = Uint8List.fromList([5, 6]);
+      final outside = File('${tempDir.path}/outside.webp');
+      await outside.writeAsBytes(payload);
+
+      final result = await service.downloadChapter(
+        sourceId: 'hanabi_manga',
+        mangaId: 'm2',
+        chapterId: 'c2',
+        images: [ChapterImage(url: Uri.file(outside.path).toString())],
+      );
+
+      expect(result.completedImages, 1);
+      final saved = await service.getImageFile('hanabi_manga', 'm2', 'c2', 0);
+      expect(saved, isNotNull);
+      // dest 扩展名沿用源文件扩展名，不按 contentType 重新推导
+      expect(saved, endsWith('.webp'));
+      expect(await File(saved!).readAsBytes(), payload);
+      expect(await outside.exists(), isTrue, reason: '源文件不能被移动或删除');
+    });
+
+    test('file:// 源文件不存在时计入 failed', () async {
+      final service = ChapterCacheService(dio: mockDio);
+
+      final result = await service.downloadChapter(
+        sourceId: 'hanabi_manga',
+        mangaId: 'm3',
+        chapterId: 'c3',
+        images: [
+          ChapterImage(url: Uri.file('${tempDir.path}/nope.png').toString()),
+        ],
+      );
+
+      expect(result.completedImages, 0);
+      expect(result.failedImageIndexes, [0]);
+    });
+
+    test('空 url 计入 failed，不静默成功', () async {
+      final service = ChapterCacheService(dio: mockDio);
+
+      final result = await service.downloadChapter(
+        sourceId: 'ehentai',
+        mangaId: 'm1',
+        chapterId: 'c1',
+        images: const [ChapterImage(url: '')],
+      );
+
+      expect(result.completedImages, 0);
+      expect(result.failedImageIndexes, [0]);
+    });
+
+    test('decryptFailed 的图一个字节都不落盘', () async {
+      final service = ChapterCacheService(dio: mockDio);
+
+      final result = await service.downloadChapter(
+        sourceId: 'hanabi_manga',
+        mangaId: 'm1',
+        chapterId: 'c1',
+        images: const [
+          ChapterImage(
+            url: 'https://cdn.example.com/scrambled.webp',
+            scrambleType: ScrambleType.hanabi,
+            decryptFailed: true,
+          ),
+        ],
+      );
+
+      expect(result.completedImages, 0);
+      expect(result.failedImageIndexes, [0]);
+      verifyNever(
+        () => mockDio.get<List<int>>(
+          any(),
+          options: any(named: 'options'),
+          cancelToken: any(named: 'cancelToken'),
+        ),
+      );
+      expect(
+        await service.getImageFile('hanabi_manga', 'm1', 'c1', 0),
+        isNull,
+        reason: '乱码图落盘后无法自愈，必须在下载前就拦住',
+      );
     });
   });
 

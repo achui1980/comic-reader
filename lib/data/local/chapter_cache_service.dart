@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/core/utils/image_proxy.dart';
 import 'package:comic_reader/core/utils/image_response_decoder.dart';
+import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/data/sources/source_image_transform.dart';
 
 final _log = Logger('ChapterCacheService');
@@ -460,6 +461,95 @@ class ChapterCacheService {
           return;
         }
       }
+
+      // ---- 非 http URI 分支（spec §4）----
+      // 必须在 skip-existing 之后：花火 native 场景下 getChapter 的解密副作用
+      // 已把 PNG 写到同一路径，skip 分支命中后 completed++ 并补 manifest ——
+      // 那是花火下载目前实际能成功的机制，不能被这里抢先。
+      final image = images[i];
+
+      // 解密失败的图是乱码，落盘后不可自愈（离线渲染对 hanabi 无恢复手段，
+      // 且 skip-existing 会让重下也命中缓存）。必须在任何写盘之前拦住。
+      if (image.decryptFailed) {
+        _log.warning(
+          'Skipping image $i of $sourceId/$mangaId/$chapterId: '
+          'decryption failed upstream',
+        );
+        failedIndexes.add(i);
+        onProgress?.call(completed, images.length);
+        return;
+      }
+
+      final kind = classifyImageUri(image.url);
+      if (kind != ImageUriKind.http) {
+        // 非 http 分支没有 dio 调用，cancelToken 不会被自动检查，手动查一次。
+        if (cancelToken?.isCancelled ?? false) return;
+
+        // 所有异常都必须在分支内 catch：FormatException 与 FileSystemException
+        // 都不是 DioException，会穿透 downloadOne 的 `on DioException catch`
+        // 与 downloadChapter 的同名 catch，冒泡到 download_manager 让**整章**
+        // 标记 failed，而不是逐图 partiallyFailed。
+        try {
+          switch (kind) {
+            case ImageUriKind.data:
+              final bytes = decodeDataUri(image.url);
+              await saveImage(
+                sourceId,
+                mangaId,
+                chapterId,
+                i,
+                bytes,
+                contentType: mimeTypeFromDataUri(image.url),
+                // 原样透传：wu55 的 data URI 内仍是切片乱序图，
+                // 硬写 none 会永久污染 manifest 导致离线渲染不重排。
+                scrambleType: image.scrambleType,
+                scrambleId: image.scrambleId,
+              );
+            case ImageUriKind.file:
+              final srcPath = filePathFromUri(image.url);
+              final srcFile = File(srcPath);
+              if (!await srcFile.exists()) {
+                throw FileSystemException('Source file missing', srcPath);
+              }
+              // 只比对目录前缀、不比对扩展名：源文件扩展名由它写入时的
+              // contentType 决定，不一定等于本次能推导出的值，全路径比对会
+              // 把「已在缓存里」误判成「需要拷贝」。
+              if (!srcPath.startsWith('$dir/')) {
+                final dotIdx = srcPath.lastIndexOf('.');
+                final slashIdx = srcPath.lastIndexOf('/');
+                final ext = (dotIdx > slashIdx && dotIdx >= 0)
+                    ? srcPath.substring(dotIdx)
+                    : '';
+                await srcFile.copy('$dir/$baseName$ext');
+              }
+              await _writeManifestEntry(
+                dir,
+                i,
+                image.scrambleType,
+                image.scrambleId,
+              );
+            case ImageUriKind.empty:
+              // 空 url 只在 getChapterStream 的 E-Hentai 占位符里出现，
+              // download_manager 走的是 getChapter（静默丢弃语义），
+              // 出现即上游 bug，不该静默成功。
+              throw const FormatException('Empty image url');
+            case ImageUriKind.http:
+              // 上面 `kind != http` 已排除，编译器要求穷尽。
+              break;
+          }
+          completed++;
+          onProgress?.call(completed, images.length);
+        } catch (e) {
+          _log.warning(
+            'Failed to persist non-http image $i of '
+            '$sourceId/$mangaId/$chapterId: $e',
+          );
+          failedIndexes.add(i);
+          onProgress?.call(completed, images.length);
+        }
+        return;
+      }
+      // ---- 以下为原有的 http 重试路径 ----
 
       var attempt = 0;
       while (true) {
