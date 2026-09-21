@@ -1,8 +1,7 @@
-import 'dart:convert';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:comic_reader/core/models/fetch_config.dart';
+import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
 import 'package:comic_reader/data/sources/wu55comic.dart';
 import 'package:comic_reader/data/sources/wu55comic_decoder.dart';
@@ -43,8 +42,7 @@ class Wu55ChapterDecryptor {
 
       // Each shard is an independent AES-CBC stream
       final decoded = Wu55ComicDecoder.decodeShards([shard0Bytes, shard1Bytes]);
-      final base64Data = base64Encode(decoded.imageBytes);
-      final dataUri = 'data:${decoded.mimeType};base64,$base64Data';
+      final dataUri = encodeDataUri(decoded.imageBytes, decoded.mimeType);
 
       return ChapterImage(
         url: dataUri,

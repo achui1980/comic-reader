@@ -1,4 +1,3 @@
-import 'dart:convert' show base64Decode;
 // Safe on web builds: this library already depends on ChapterCacheService,
 // which imports dart:io directly.
 import 'dart:io' show File;
@@ -13,6 +12,7 @@ import '../../../data/remote/http_client.dart';
 import '../../../data/sources/source_image_transform.dart';
 import '../../../core/models/fetch_config.dart';
 import '../../../core/utils/image_response_decoder.dart';
+import '../../../core/utils/image_uri.dart';
 import '../../../domain/entities/chapter.dart';
 
 const int kMangaImageMaxLoadAttempts = 3;
@@ -41,8 +41,8 @@ Future<Uint8List> loadAndCacheImageBytes({
   // the bytes are on disk, so read them instead of handing a `file://` URL to
   // HttpClient/Dio (which would fail 3x with backoff) -- and don't re-save,
   // since this *is* the cache file.
-  if (image.url.startsWith('file://')) {
-    return File(Uri.parse(image.url).toFilePath()).readAsBytes();
+  if (classifyImageUri(image.url) == ImageUriKind.file) {
+    return File(filePathFromUri(image.url)).readAsBytes();
   }
 
   // Pre-decoded in-memory images (e.g. HanabiManga/wu55comic after their
@@ -52,12 +52,8 @@ Future<Uint8List> loadAndCacheImageBytes({
   // a request URL always fails, and the resulting retry loop below would
   // pointlessly retry 3x with backoff while debug-printing the *entire*
   // (potentially multi-MB) base64 payload on every failed attempt.
-  if (image.url.startsWith('data:')) {
-    final commaIdx = image.url.indexOf(',');
-    if (commaIdx < 0) {
-      throw const FormatException('Invalid data: URI (no comma separator)');
-    }
-    final bytes = base64Decode(image.url.substring(commaIdx + 1));
+  if (classifyImageUri(image.url) == ImageUriKind.data) {
+    final bytes = decodeDataUri(image.url);
     final canCache = sourceId != null &&
         mangaId != null &&
         chapterId != null &&

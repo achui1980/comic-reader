@@ -1,10 +1,9 @@
-import 'dart:convert' show base64Decode;
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:get_it/get_it.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
+import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/core/utils/save_image.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/presentation/reader/widgets/manga_image_file.dart'
@@ -238,11 +237,13 @@ class _MangaImageState extends State<MangaImage> {
       // url instance (see [_dataUriBytes] for why this matters so much).
       var bytes = _dataUriBytes;
       if (bytes == null || !identical(_dataUriSource, uri)) {
-        final commaIdx = uri.indexOf(',');
-        if (commaIdx < 0) {
+        // 这处逗号预检必须留着：decodeDataUri 对无逗号输入抛 FormatException，
+        // 会被本方法末尾的 catch 渲染成「数据错误: ...」，与下面这条专用提示
+        // 文案不同。保留预检才能做到零行为变化。
+        if (!uri.contains(',')) {
           return const Center(child: Text('Invalid data URI'));
         }
-        bytes = base64Decode(uri.substring(commaIdx + 1));
+        bytes = decodeDataUri(uri);
         _dataUriBytes = bytes;
         _dataUriSource = uri;
       }
@@ -352,7 +353,7 @@ class _MangaImageState extends State<MangaImage> {
     // stack.
     if (widget.image.url.startsWith('file://')) {
       return buildFileImage(
-        path: Uri.parse(widget.image.url).toFilePath(),
+        path: filePathFromUri(widget.image.url),
         fit: widget.fit,
         // Nothing to retry with: the decrypted page only exists on disk (the
         // original CDN bytes are still scrambled and the wasm ticket is
