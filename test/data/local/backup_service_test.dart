@@ -17,6 +17,29 @@ void main() {
   });
 
   group('BackupService.exportData', () {
+    test('storageKeys 恰好等于预期集合（防止再次漏项）', () {
+      // 这一条是本次改动的核心防回归断言。
+      // reading_timeline 从 2026-08-11 漏到现在，根因是下面那个
+      // 'includes all expected storage keys' 用例只断言「存在」，
+      // 漏一项仍然绿。必须断言「恰好等于」。
+      expect(
+        BackupService.storageKeys,
+        unorderedEquals(<String>[
+          'favorites',
+          'reading_history',
+          'reading_timeline',
+          'settings',
+          'update_status',
+          'categories',
+          'ai_metadata',
+          'work_groups',
+        ]),
+      );
+      // 故意排除的两项：auth（含凭据）、download_tasks（本机瞬时状态）
+      expect(BackupService.storageKeys, isNot(contains('auth')));
+      expect(BackupService.storageKeys, isNot(contains('download_tasks')));
+    });
+
     test('includes all expected storage keys when present', () async {
       when(() => storage.read(any())).thenAnswer((invocation) async {
         final key = invocation.positionalArguments.first as String;
@@ -30,6 +53,7 @@ void main() {
       expect(data['version'], 1);
       expect(data['favorites'], {'value': 'favorites'});
       expect(data['reading_history'], {'value': 'reading_history'});
+      expect(data['reading_timeline'], {'value': 'reading_timeline'});
       expect(data['settings'], {'value': 'settings'});
       expect(data['update_status'], {'value': 'update_status'});
       expect(data['categories'], {'value': 'categories'});
@@ -63,6 +87,7 @@ void main() {
       for (final key in [
         'favorites',
         'reading_history',
+        'reading_timeline',
         'settings',
         'update_status',
         'categories',
