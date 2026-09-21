@@ -325,6 +325,53 @@ void main() {
         reason: '乱码图落盘后无法自愈，必须在下载前就拦住',
       );
     });
+
+    test(
+      '取消一个全是 data: URI 的章节时，未处理的图必须计入 failed —— '
+      '非 http 路径不产生 DioException(cancel)，若在此静默 return，'
+      'downloadChapter 会返回 cancelled:false + failedIndexes:[] ，'
+      'download_manager 的 `else if (failedIndexes.isEmpty)` 会把一个'
+      '图片不全的章节标成 completed 并从任务列表剔除，用户无法续传',
+      () async {
+        final service = ChapterCacheService(dio: mockDio);
+        final cancelToken = CancelToken();
+        cancelToken.cancel('test cancellation');
+
+        final images = List.generate(
+          3,
+          (i) => ChapterImage(
+            url: encodeDataUri(Uint8List.fromList([i, i, i]), 'image/png'),
+            scrambleType: ScrambleType.wu55,
+          ),
+        );
+
+        final result = await service.downloadChapter(
+          sourceId: 'wu55comic',
+          mangaId: 'm9',
+          chapterId: 'c9',
+          images: images,
+          cancelToken: cancelToken,
+        );
+
+        // 核心断言：全部索引都必须落进 failed，绝不能是空列表。
+        expect(result.failedImageIndexes, [0, 1, 2]);
+        expect(result.completedImages, 0);
+        verifyNever(
+          () => mockDio.get<List<int>>(
+            any(),
+            options: any(named: 'options'),
+            cancelToken: any(named: 'cancelToken'),
+          ),
+        );
+        // 取消后一个字节都不该落盘。
+        for (var i = 0; i < 3; i++) {
+          expect(
+            await service.getImageFile('wu55comic', 'm9', 'c9', i),
+            isNull,
+          );
+        }
+      },
+    );
   });
 
   group('ChapterCacheService.downloadChapter with mocked Dio', () {

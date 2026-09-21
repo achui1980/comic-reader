@@ -483,7 +483,21 @@ class ChapterCacheService {
       final kind = classifyImageUri(image.url);
       if (kind != ImageUriKind.http) {
         // 非 http 分支没有 dio 调用，cancelToken 不会被自动检查，手动查一次。
-        if (cancelToken?.isCancelled ?? false) return;
+        //
+        // 这里必须计入 failedIndexes（与 http 路径耗尽重试预算时同一模式），
+        // 不能静默 return：`cancelled: true` 的唯一来源是下面 http 路径的
+        // `DioException(cancel)`，而全是非 http URI 的章节根本不产生它。
+        // 若静默 return，downloadChapter 会返回
+        // `cancelled: false` + `failedIndexes: []` + `completedImages < total`，
+        // 于是 download_manager 的 `else if (failedIndexes.isEmpty)` 分支
+        // （它不校验 completedImages == total）会把一个被取消、图片不全的章节
+        // 标成 completed/progress 100，随后 `_persist()` 把 completed 任务从
+        // 列表里剔除 —— 用户既看不到也无法续传。wu55/花火 + 中途暂停是常态路径。
+        if (cancelToken?.isCancelled ?? false) {
+          failedIndexes.add(i);
+          onProgress?.call(completed, images.length);
+          return;
+        }
 
         // 所有异常都必须在分支内 catch：FormatException 与 FileSystemException
         // 都不是 DioException，会穿透 downloadOne 的 `on DioException catch`
