@@ -117,7 +117,8 @@ class BackupService {
       }
 
       return true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[backup] 恢复备份失败: $e');
       return false;
     }
   }

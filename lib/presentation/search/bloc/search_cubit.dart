@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
@@ -81,7 +82,8 @@ class SearchCubit extends Cubit<SearchState> {
     SearchIntent? intent;
     try {
       intent = await _aiService.parseSearchIntent(trimmed);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[search] AI 解析搜索意图失败，回退为普通搜索: $e');
       intent = null;
     }
 

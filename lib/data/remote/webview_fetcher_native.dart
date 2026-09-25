@@ -99,6 +99,14 @@ class _SourceWebView {
   String? _navigatedUrl;
   bool _disposed = false;
 
+  /// Most recent JS-bridge error swallowed while polling. Polling loops retry
+  /// every few hundred ms, so logging each failure would flood the console;
+  /// instead the last one is attached to the single timeout log line.
+  Object? _lastBridgeError;
+
+  String get _bridgeErrorSuffix =>
+      _lastBridgeError == null ? '' : ' (lastBridgeError=$_lastBridgeError)';
+
   /// Force the next [ensureReady] to rebuild the headless webview by clearing
   /// the cached navigation state. Used to recover from a stale page context.
   void invalidate() {
@@ -181,6 +189,7 @@ class _SourceWebView {
     const pollInterval = Duration(milliseconds: 250);
     var domReady = false;
     var pastChallenge = false;
+    _lastBridgeError = null;
     while (navSw.elapsed < maxWait) {
       final controller = _controller;
       if (!domReady) {
@@ -194,8 +203,9 @@ class _SourceWebView {
             if (state == 'interactive' || state == 'complete') {
               domReady = true;
             }
-          } catch (_) {
+          } catch (e) {
             // Controller not ready yet or transient bridge error; keep polling.
+            _lastBridgeError = e;
           }
         }
       }
@@ -215,12 +225,13 @@ class _SourceWebView {
     } else if (domReady) {
       debugPrint(
         '[WVFetch] $sourceId warm-up DOM ready but still on Cloudflare '
-        'challenge after ${navSw.elapsedMilliseconds}ms, proceeding anyway',
+        'challenge after ${navSw.elapsedMilliseconds}ms, proceeding anyway'
+        '$_bridgeErrorSuffix',
       );
     } else {
       debugPrint(
         '[WVFetch] $sourceId warm-up not ready after '
-        '${navSw.elapsedMilliseconds}ms, proceeding anyway',
+        '${navSw.elapsedMilliseconds}ms, proceeding anyway$_bridgeErrorSuffix',
       );
     }
 
@@ -264,8 +275,9 @@ class _SourceWebView {
         if (lower.contains(marker)) return false;
       }
       return true;
-    } catch (_) {
+    } catch (e) {
       // Bridge hiccup; err on the side of not-ready so we keep polling.
+      _lastBridgeError = e;
       return false;
     }
   }
@@ -419,6 +431,7 @@ class _SourceWebView {
     const pollInterval = Duration(milliseconds: 300);
     final sw = Stopwatch()..start();
     var ready = false;
+    _lastBridgeError = null;
     while (sw.elapsed < maxWait) {
       await Future<void>.delayed(pollInterval);
       String? state;
@@ -427,7 +440,8 @@ class _SourceWebView {
           source: 'document.readyState',
         ))
             ?.toString();
-      } catch (_) {
+      } catch (e) {
+        _lastBridgeError = e;
         state = null;
       }
       final domReady = state == 'interactive' || state == 'complete';
@@ -440,7 +454,8 @@ class _SourceWebView {
     if (!ready) {
       debugPrint(
         '[WVFetch] $sourceId render still on Cloudflare challenge after '
-        '${sw.elapsedMilliseconds}ms, returning current HTML',
+        '${sw.elapsedMilliseconds}ms, returning current HTML'
+        '$_bridgeErrorSuffix',
       );
     }
 

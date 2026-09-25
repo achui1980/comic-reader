@@ -78,7 +78,8 @@ class LibraryUpdateService extends ChangeNotifier {
                 manga.sourceId, manga.id, latest);
             _foundCount++;
           }
-        } catch (_) {
+        } catch (e) {
+          debugPrint('[library-update] 单本漫画检查更新失败: $e');
           // Ignore per-manga failures (network/parse); keep scanning.
         } finally {
           _progress++;

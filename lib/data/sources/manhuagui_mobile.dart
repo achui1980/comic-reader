@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -485,7 +486,8 @@ class ManhuaGuiMobile extends MangaSource {
     Map<String, dynamic> readerData;
     try {
       readerData = json.decode(jsonStr) as Map<String, dynamic>;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[manhuagui] 阅读器数据解析失败: $e');
       return ChapterResult(
         chapter: Chapter(
           id: chapterId,

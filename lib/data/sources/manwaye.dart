@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -491,7 +492,8 @@ class Manwaye extends MangaSource {
       try {
         final decoded = jsonDecode(response);
         if (decoded is Map) return decoded.cast<String, dynamic>();
-      } catch (_) {
+      } catch (e) {
+        debugPrint('[manwaye] 响应 JSON 解析失败: $e');
         return null;
       }
     }

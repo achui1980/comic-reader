@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
@@ -434,7 +435,8 @@ class ComicKSource extends MangaSource {
       map = response is String
           ? jsonDecode(response) as Map<String, dynamic>
           : response as Map<String, dynamic>;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[comick] 章节图片响应解析失败: $e');
       return const [];
     }
 

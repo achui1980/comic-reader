@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:comic_reader/data/local/local_storage.dart';
 import 'package:comic_reader/domain/entities/work_group.dart';
 
@@ -31,7 +32,8 @@ class WorkGroupStore {
             Map<String, dynamic>.from(entry.value as Map),
           );
           map[entry.key] = group;
-        } catch (_) {
+        } catch (e) {
+          debugPrint('[work-group] 跳过损坏条目: $e');
           // Ignore corrupted entries.
         }
       }

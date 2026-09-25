@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -81,7 +82,8 @@ class ManwayeImageDecoder {
       );
       if (decrypted.isEmpty) return bytes;
       return Uint8List.fromList(decrypted);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[manwaye] 图片解密失败，返回原始字节: $e');
       // Fail open: hand the original bytes back and let the image decoder
       // report a normal failure.
       return bytes;

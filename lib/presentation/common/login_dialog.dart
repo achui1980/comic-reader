@@ -38,7 +38,8 @@ Future<bool> tryAutoLogin(MangaSource source) async {
       if (token != null) await _registerProxyToken(token);
     }
     return true;
-  } catch (_) {
+  } catch (e, st) {
+    debugPrint('[login] 自动登录失败 source=${source.id}: $e\n$st');
     return false;
   }
 }
@@ -59,7 +60,8 @@ Future<bool> tryRefreshSession(MangaSource source) async {
     final authStore = GetIt.instance<AuthStore>();
     await authStore.saveExtra(source.id, data);
     return true;
-  } catch (_) {
+  } catch (e, st) {
+    debugPrint('[login] 刷新会话失败 source=${source.id}: $e\n$st');
     return false;
   }
 }
@@ -134,12 +136,15 @@ class _LoginDialogState extends State<_LoginDialog> {
           Navigator.of(context).pop(true);
         }
       } else {
+        debugPrint('[login] 登录响应解析为空 source=${source.id}');
+        if (!mounted) return;
         setState(() {
           _loading = false;
           _error = '登录失败，请检查账号密码';
         });
       }
-    } catch (e) {
+    } catch (e, st) {
+      debugPrint('[login] 手动登录失败 source=${widget.source.id}: $e\n$st');
       final msg = e.toString();
       String errorText;
       if (msg.contains('1004') ||
@@ -152,6 +157,7 @@ class _LoginDialogState extends State<_LoginDialog> {
       } else {
         errorText = '登录失败: ${msg.length > 80 ? msg.substring(0, 80) : msg}';
       }
+      if (!mounted) return;
       setState(() {
         _loading = false;
         _error = errorText;
@@ -173,7 +179,8 @@ class _LoginDialogState extends State<_LoginDialog> {
         Uri.parse(url),
         mode: LaunchMode.externalApplication,
       );
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[login] 打开注册页失败 url=$url: $e');
       opened = false;
     }
     if (opened) return;
@@ -188,7 +195,8 @@ class _LoginDialogState extends State<_LoginDialog> {
       await Clipboard.setData(ClipboardData(text: url));
       if (!mounted) return;
       setState(() => _error = '无法打开浏览器，注册链接已复制到剪贴板');
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[login] 复制注册链接到剪贴板失败: $e');
       if (!mounted) return;
       setState(() => _error = '无法打开浏览器，请手动访问 $url');
     }
@@ -304,7 +312,8 @@ Future<void> _registerProxyToken(String token) async {
         'header': 'Authorization',
       },
     );
-  } catch (_) {
+  } catch (e) {
+    debugPrint('[login] 向 CORS 代理注册 PICA token 失败: $e');
     // Non-critical: images will fail but app still works
   }
 }

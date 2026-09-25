@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:html/parser.dart' as html_parser;
@@ -152,7 +153,8 @@ class BaoziManga extends MangaSource {
     if (response is String) {
       try {
         data = json.decode(response) as Map<String, dynamic>;
-      } catch (_) {
+      } catch (e) {
+        debugPrint('[baozi] 响应 JSON 解析失败: $e');
         return [];
       }
     } else if (response is Map<String, dynamic>) {

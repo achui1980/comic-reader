@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
@@ -277,7 +278,8 @@ class HComic extends MangaSource {
     try {
       final parsed = json.decode(jsonStr) as Map<String, dynamic>;
       return parsed;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[h_comic] 页内 JS 对象转 JSON 解析失败: $e');
       return null;
     }
   }

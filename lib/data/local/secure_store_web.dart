@@ -1,4 +1,5 @@
 // ignore_for_file: avoid_web_libraries_in_flutter, deprecated_member_use
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'dart:convert';
 import 'dart:html' as html;
 import 'dart:typed_data';
@@ -38,7 +39,8 @@ class SecureBackend {
       if (parts.length != 2) return null;
       final iv = encrypt.IV.fromBase64(parts[0]);
       return _encrypter.decrypt64(parts[1], iv: iv);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[secure-store] 解密失败: $e');
       return null;
     }
   }

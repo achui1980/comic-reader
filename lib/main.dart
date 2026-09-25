@@ -170,6 +170,8 @@ void main() async {
       if (info != null && ctx != null && ctx.mounted) {
         showAppUpdateDialog(ctx, info, GetIt.instance<AppUpdateService>());
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[update] 启动时检查更新失败: $e');
+    }
   });
 }

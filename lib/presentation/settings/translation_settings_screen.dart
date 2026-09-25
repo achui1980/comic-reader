@@ -98,7 +98,8 @@ class _TranslationSettingsScreenState extends State<TranslationSettingsScreen> {
       final config = await _aiStore.load();
       if (!mounted) return;
       setState(() => _aiUsable = config.isUsable);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[translation-settings] 读取 AI 配置失败: $e');
       if (!mounted) return;
       setState(() => _aiUsable = false);
     }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -425,7 +426,8 @@ class PicaComic extends MangaSource {
         return json['data'] as Map<String, dynamic>?;
       }
       return json;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[pica] 响应 JSON 解析失败: $e');
       return null;
     }
   }

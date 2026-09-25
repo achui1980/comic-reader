@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
@@ -367,7 +368,8 @@ class Bazuo extends MangaSource {
         final decoded = jsonDecode(response);
         if (decoded is Map<String, dynamic>) return decoded;
         if (decoded is Map) return decoded.cast<String, dynamic>();
-      } catch (_) {
+      } catch (e) {
+        debugPrint('[bazuo] 响应 JSON 解析失败: $e');
         return null;
       }
     }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:comic_reader/core/ai/ai_client.dart';
@@ -217,7 +218,8 @@ class AiService {
       final decoded = jsonDecode(text);
       if (decoded is Map<String, dynamic>) return decoded;
       if (decoded is Map) return decoded.cast<String, dynamic>();
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[ai] LLM 返回内容不是合法 JSON: $e');
       // ignore
     }
     return null;

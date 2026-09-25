@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:path_provider/path_provider.dart';
 
 import 'models/page_translation.dart';
@@ -52,7 +52,8 @@ class TranslationCacheStore {
       final content = await file.readAsString();
       final json = jsonDecode(content) as Map<String, dynamic>;
       return PageTranslation.fromJson(json);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[translation-cache] 读取缓存失败: $e');
       return null;
     }
   }

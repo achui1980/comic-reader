@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -662,7 +663,8 @@ class HotManga extends MangaSource {
   dynamic _parseJson(String text) {
     try {
       return const JsonDecoder().convert(text);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[hot_manga] 响应 JSON 解析失败: $e');
       return {};
     }
   }

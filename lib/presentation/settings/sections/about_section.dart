@@ -57,7 +57,8 @@ class _AboutSectionState extends State<AboutSection> {
           const SnackBar(content: Text('已是最新版本')),
         );
       }
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[about] 检查更新失败: $e');
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('检查更新失败，请检查网络连接')),

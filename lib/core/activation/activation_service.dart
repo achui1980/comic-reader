@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -88,7 +89,8 @@ class ActivationService {
         if (!allowed) {
           return const ActivationResult.fail('激活码已被吊销或无效');
         }
-      } catch (_) {
+      } catch (e) {
+        debugPrint('[activation] 远程校验激活码失败，按离线结果放行: $e');
         // Network failure on remote check must not block an otherwise valid
         // offline code — fail open to the local result.
       }

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -572,7 +573,8 @@ class Hitomi extends MangaSource {
 
     try {
       return jsonDecode(jsonStr) as Map<String, dynamic>;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[hitomi] galleryinfo 解析失败: $e');
       return {};
     }
   }
