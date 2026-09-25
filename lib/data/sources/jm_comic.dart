@@ -511,19 +511,6 @@ class JmComic extends MangaSource {
     return 'https://$_imageDomain/media/albums/${albumId}_3x4.jpg';
   }
 
-  String _padIndex(int index) {
-    return index.toString().padLeft(5, '0');
-  }
-
-  String _getImageSuffix(String imageName) {
-    // imageName like "00001.webp" or "00002.jpg"
-    final dotIndex = imageName.lastIndexOf('.');
-    if (dotIndex >= 0) {
-      return imageName.substring(dotIndex);
-    }
-    return '.webp';
-  }
-
   ScrambleType _getScrambleType(String chapterId, String imageName) {
     final chIdNum = int.tryParse(chapterId) ?? 0;
 

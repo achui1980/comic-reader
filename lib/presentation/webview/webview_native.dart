@@ -147,11 +147,17 @@ class _NativeWebViewScreenState extends State<_NativeWebViewScreen> {
                 debugPrint('[WebView] onLoadStop: $url');
                 await _injectCookieExtractor(controller);
               },
-              onLoadError: (controller, url, code, message) {
-                debugPrint('[WebView] onLoadError: $url code=$code msg=$message');
+              onReceivedError: (controller, request, error) {
+                debugPrint(
+                  '[WebView] onReceivedError: ${request.url} '
+                  'type=${error.type} msg=${error.description}',
+                );
               },
-              onLoadHttpError: (controller, url, statusCode, description) {
-                debugPrint('[WebView] onLoadHttpError: $url status=$statusCode desc=$description');
+              onReceivedHttpError: (controller, request, response) {
+                debugPrint(
+                  '[WebView] onReceivedHttpError: ${request.url} '
+                  'status=${response.statusCode} desc=${response.reasonPhrase}',
+                );
               },
               onConsoleMessage: (controller, consoleMessage) {
                 debugPrint('[WebView] console: ${consoleMessage.message}');
