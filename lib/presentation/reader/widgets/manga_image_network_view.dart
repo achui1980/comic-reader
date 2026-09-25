@@ -6,6 +6,29 @@ import '../../../domain/entities/chapter.dart';
 import 'jmc_unscramble.dart';
 import 'manga_image_loader.dart';
 
+/// Gesture config for a page inside the horizontal reader's
+/// `ExtendedImageGesturePageView`.
+///
+/// `initialScale` MUST stay at 1.0: `ExtendedImageGesturePageView` only
+/// accepts a horizontal page drag while the current page's
+/// `totalScale <= 1`. Opening pages pre-zoomed (the old "fill screen height"
+/// auto-zoom, ~1.55x for a typical manga page on a portrait phone) turned
+/// every swipe into an image pan, so users could not turn pages. Pinch-zoom
+/// still works up to [GestureConfig.maxScale].
+GestureConfig readerPageGestureConfig() {
+  return GestureConfig(
+    minScale: 1.0,
+    animationMinScale: 0.8,
+    maxScale: 5.0,
+    animationMaxScale: 5.5,
+    speed: 1.0,
+    inertialSpeed: 100.0,
+    initialScale: 1.0,
+    inPageView: true,
+    initialAlignment: InitialAlignment.center,
+  );
+}
+
 /// Renders a network-sourced manga page image: downloads/caches the raw
 /// bytes (via [loadAndCacheImageBytes]), then displays them through
 /// [ExtendedImage.memory] with gesture-zoom initialization and JMC
@@ -132,81 +155,32 @@ class _MangaImageNetworkViewState extends State<MangaImageNetworkView> {
         // broken display in horizontal page view mode.
         final useGesture = !widget.disableGesture && !isJmcScrambled;
 
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final screenWidth = constraints.maxWidth;
-            final screenHeight = constraints.maxHeight;
-            return ExtendedImage.memory(
-              bytes,
-              fit: widget.fit,
-              enableLoadState: true,
-              mode: useGesture
-                  ? ExtendedImageMode.gesture
-                  : ExtendedImageMode.none,
-              initGestureConfigHandler: !useGesture
-                  ? null
-                  : (state) {
-                      double initialScale = 1.0;
-                      InitialAlignment alignment = InitialAlignment.topCenter;
-
-                      final imageInfo = state.extendedImageInfo;
-                      if (imageInfo != null &&
-                          screenWidth > 0 &&
-                          screenHeight > 0) {
-                        final double imgW = imageInfo.image.width.toDouble();
-                        final double imgH = imageInfo.image.height.toDouble();
-                        final double imageAspect = imgW / imgH;
-                        final double screenAspect = screenWidth / screenHeight;
-
-                        if (imageAspect > screenAspect) {
-                          // Wide image: fitWidth makes it too short. Scale up to fill height.
-                          // With fitWidth, displayed height = screenWidth / imageAspect
-                          // We want displayed height = screenHeight
-                          // scale = screenHeight / (screenWidth / imageAspect)
-                          initialScale =
-                              (screenHeight * imageAspect) / screenWidth;
-                          alignment = InitialAlignment.centerLeft;
-                        }
-                        // Tall image: fitWidth already fills width, user scrolls vertically
-                      }
-
-                      const double minScale = 1.0;
-                      const double maxScale = 5.0;
-                      initialScale = initialScale.clamp(minScale, maxScale);
-
-                      return GestureConfig(
-                        minScale: minScale,
-                        animationMinScale: 0.8,
-                        maxScale: maxScale,
-                        animationMaxScale: 5.5,
-                        speed: 1.0,
-                        inertialSpeed: 100.0,
-                        initialScale: initialScale,
-                        inPageView: true,
-                        initialAlignment: alignment,
-                      );
-                    },
-              loadStateChanged: (state) {
-                if (state.extendedImageLoadState != LoadState.completed) {
-                  return null;
-                }
-                // If image needs unscrambling, use custom painter
-                if (isJmcScrambled) {
-                  final imageInfo = state.extendedImageInfo;
-                  if (imageInfo != null) {
-                    final segs = _calculateSegments(imageInfo.image.width, imageInfo.image.height);
-                    debugPrint('[JMC Unscramble] chapterId=${widget.chapterId}, url=${widget.image.url}, imgSize=${imageInfo.image.width}x${imageInfo.image.height}, segments=$segs');
-                    return JmcUnscrambledImage(
-                      image: imageInfo.image,
-                      fit: widget.fit,
-                      alignment: widget.jmcAlignment,
-                      calculateSegments: _calculateSegments,
-                    );
-                  }
-                }
-                return state.completedWidget;
-              },
-            );
+        return ExtendedImage.memory(
+          bytes,
+          fit: widget.fit,
+          enableLoadState: true,
+          mode: useGesture ? ExtendedImageMode.gesture : ExtendedImageMode.none,
+          initGestureConfigHandler:
+              !useGesture ? null : (_) => readerPageGestureConfig(),
+          loadStateChanged: (state) {
+            if (state.extendedImageLoadState != LoadState.completed) {
+              return null;
+            }
+            // If image needs unscrambling, use custom painter
+            if (isJmcScrambled) {
+              final imageInfo = state.extendedImageInfo;
+              if (imageInfo != null) {
+                final segs = _calculateSegments(imageInfo.image.width, imageInfo.image.height);
+                debugPrint('[JMC Unscramble] chapterId=${widget.chapterId}, url=${widget.image.url}, imgSize=${imageInfo.image.width}x${imageInfo.image.height}, segments=$segs');
+                return JmcUnscrambledImage(
+                  image: imageInfo.image,
+                  fit: widget.fit,
+                  alignment: widget.jmcAlignment,
+                  calculateSegments: _calculateSegments,
+                );
+              }
+            }
+            return state.completedWidget;
           },
         );
       },
