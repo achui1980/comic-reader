@@ -1,8 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
-import 'dart:math';
-
-import 'package:crypto/crypto.dart';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/core/utils/crypto_utils.dart';
@@ -13,21 +10,8 @@ class CopyManga extends MangaSource {
   static const String sourceId = 'copy';
   static const String _baseUrl = 'https://www.mangacopy.com';
   static const String _apiUrl = 'https://api.mangacopy.com/api/v3';
-  static const String _appApiUrl = 'https://api.copy-manga.com/api/v3';
-  static const String _appVersion = '3.0.6';
-  static const String _appSignatureSecret =
-      'M2FmMDg1OTAzMTEwMzJlZmUwNjYwNTUwYTA1NjNhNTM=';
-  static const String _appUmString = 'b4c89ca4104ea9a97750314d791520ac';
-
-  String _mangaKey = _defaultKey;
-  final Random _random = Random();
-  late final String _deviceInfo = _generateDeviceInfo();
-  late final String _device = _generateDevice();
-  late final String _pseudoId = _generatePseudoId();
-
   static const _defaultKey = 'xxymanga.zzl.key';
 
-  static final _mangaKeyPattern = RegExp(r"var cc(?:x|z) = '(.*?)'");
   static final _chapterKeyPattern = RegExp(r"var cc(?:y|t) = '(.*?)'");
   static final _chapterContentKeyPattern =
       RegExp(r'class="imageData"[^>]+contentkey="([^"]+)"');
@@ -231,113 +215,115 @@ class CopyManga extends MangaSource {
     }).toList();
   }
 
-  static const Map<String, String> _defaultHeaders = {
-    'User-Agent': _userAgent,
-    'Referer': 'https://www.mangacopy.com',
-    'Accept-Encoding': 'gzip, deflate, br',
-    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  /// 海外 App API 统一请求头：无需签名，关键是 `version` + `platform`。
+  static const Map<String, String> _apiHeaders = {
+    'User-Agent': 'COPY/3.0.0',
+    'Accept': 'application/json',
+    'version': '2025.08.15',
+    'platform': '1',
+    'webp': '1',
+    'region': '1',
   };
+
+  static const int _chapterPageSize = 100;
+
+  /// 每部漫画的章节分组 path_word（由 comic2 接口的 `groups` 决定）。
+  /// 按 mangaId 存储，避免源单例在并发打开多部漫画时互相覆盖。
+  final Map<String, String> _groupByManga = {};
+
+  /// 每部漫画所选分组的章节总数（comic2 `groups.<g>.count`）。
+  /// 已知总数时章节列表按「从最后一页往前」请求并逐页倒序，
+  /// 使拼接后的整体顺序为最新章节在前（与其它源一致）。
+  final Map<String, int> _groupCountByManga = {};
 
   @override
   FetchConfig prepareMangaInfoFetch(String mangaId) {
     return FetchConfig(
-      url: '$_baseUrl/comic/$mangaId',
-      headers: _defaultHeaders,
+      url: '$_apiUrl/comic2/$mangaId',
+      headers: _apiHeaders,
+      queryParameters: const {'platform': '1'},
     );
   }
 
   @override
   MangaDetail parseMangaInfo(dynamic response, String mangaId) {
-    final html = response as String;
-
-    // Extract encryption key for chapter list
-    final keyMatch = _mangaKeyPattern.firstMatch(html);
-    if (keyMatch != null) {
-      _mangaKey = keyMatch.group(1) ?? _defaultKey;
+    final data = response as Map<String, dynamic>;
+    if (data['code'] != 200) {
+      throw Exception('CopyManga comic2 API failed: ${data['message']}');
     }
+    final results = data['results'] as Map<String, dynamic>? ?? const {};
+    final comic = results['comic'] as Map<String, dynamic>? ?? const {};
 
-    // Parse HTML to extract manga info
-    final coverMatch = RegExp(
-            r'comicParticulars-left-img[^>]*>.*?<img[^>]+data-src="([^"]+)"',
-            dotAll: true)
-        .firstMatch(html);
-    final titleMatch = RegExp(
-            r'comicParticulars-title-right[^>]*>\s*<h6[^>]*>(.*?)</h6',
-            dotAll: true)
-        .firstMatch(html);
-
-    final cover = coverMatch?.group(1) ?? '';
-    final title = titleMatch?.group(1)?.trim() ?? '';
-
-    // Extract authors
-    final authorSection =
-        RegExp(r'作者：.*?</li>', dotAll: true).firstMatch(html);
-    final authors = <String>[];
-    if (authorSection != null) {
-      final authorMatches = RegExp(
-              r'comicParticulars-right-txt[^>]*>\s*<a[^>]*>(.*?)</a>',
-              dotAll: true)
-          .allMatches(authorSection.group(0)!);
-      for (final m in authorMatches) {
-        final author = m.group(1)?.trim();
-        if (author != null && author.isNotEmpty) authors.add(author);
+    final groups = results['groups'];
+    if (groups is Map && groups.isNotEmpty) {
+      final group = (groups['default'] ?? groups.values.first);
+      final pathWord = group is Map ? group['path_word'] as String? : null;
+      _groupByManga[mangaId] = pathWord ?? 'default';
+      final count = group is Map ? (group['count'] as num?)?.toInt() : null;
+      if (count != null && count > 0) {
+        _groupCountByManga[mangaId] = count;
+      } else {
+        _groupCountByManga.remove(mangaId);
       }
     }
 
-    // Extract status
+    List<String> names(dynamic list) => (list as List? ?? const [])
+        .map((e) => (e is Map ? e['name'] : null)?.toString() ?? '')
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    final statusData = comic['status'];
+    final statusText =
+        statusData is Map ? '${statusData['display'] ?? ''}' : '';
+    final statusValue = statusData is Map ? statusData['value'] : null;
     var status = MangaStatus.unknown;
-    final statusMatch = RegExp(
-            r'狀態：.*?comicParticulars-right-txt[^>]*>(.*?)<', dotAll: true)
-        .firstMatch(html);
-    if (statusMatch != null) {
-      final statusText = statusMatch.group(1) ?? '';
-      if (statusText.contains('連載中')) {
-        status = MangaStatus.ongoing;
-      } else if (statusText.contains('已完結')) {
-        status = MangaStatus.completed;
-      }
+    if (statusText.contains('連載') ||
+        statusText.contains('连载') ||
+        statusValue == 0) {
+      status = MangaStatus.ongoing;
+    } else if (statusText.contains('完結') ||
+        statusText.contains('完结') ||
+        statusValue == 1) {
+      status = MangaStatus.completed;
     }
 
-    // Extract tags
-    final tags = <String>[];
-    final tagSection =
-        RegExp(r'題材：.*?</li>', dotAll: true).firstMatch(html);
-    if (tagSection != null) {
-      final tagMatches = RegExp(
-              r'comicParticulars-tag[^>]*>\s*<a[^>]*>(.*?)</a>', dotAll: true)
-          .allMatches(tagSection.group(0)!);
-      for (final m in tagMatches) {
-        final tag = m.group(1)?.trim();
-        if (tag != null && tag.isNotEmpty) tags.add(tag);
-      }
-    }
-
-    // Extract update time
-    final updateMatch = RegExp(
-            r'最後更新：.*?comicParticulars-right-txt[^>]*>(.*?)<', dotAll: true)
-        .firstMatch(html);
-    final updateTime = updateMatch?.group(1)?.trim();
+    final lastChapter = comic['last_chapter'];
 
     return MangaDetail(
       id: mangaId,
       sourceId: sourceId,
-      title: title,
-      coverUrl: cover,
-      author: authors.join(', '),
-      tags: tags,
+      title: comic['name'] as String? ?? '',
+      coverUrl: comic['cover'] as String? ?? '',
+      description: comic['brief'] as String?,
+      author: names(comic['author']).join(', '),
+      tags: names(comic['theme']),
       status: status,
-      updateTime: updateTime,
+      latestChapter: lastChapter is Map ? lastChapter['name'] as String? : null,
+      updateTime: comic['datetime_updated'] as String?,
       headers: _imageHeaders,
     );
   }
 
   @override
   FetchConfig? prepareChapterListFetch(String mangaId, int page) {
+    final group = _groupByManga[mangaId] ?? 'default';
+    final count = _groupCountByManga[mangaId];
+    var offset = (page - 1) * _chapterPageSize;
+    var limit = _chapterPageSize;
+    if (count != null) {
+      // 倒序分页：第 1 页取最后 100 章，依次往前。
+      final end = count - (page - 1) * _chapterPageSize;
+      final start = end - _chapterPageSize < 0 ? 0 : end - _chapterPageSize;
+      offset = start;
+      limit = end - start < 1 ? 1 : end - start;
+    }
     return FetchConfig(
-      url: '$_baseUrl/comicdetail/$mangaId/chapters',
-      headers: {
-        'User-Agent': _userAgent,
-        'Referer': '$_baseUrl/comic/$mangaId',
+      url: '$_apiUrl/comic/$mangaId/group/$group/chapters',
+      headers: _apiHeaders,
+      queryParameters: {
+        'limit': '$limit',
+        'offset': '$offset',
+        'platform': '1',
       },
     );
   }
@@ -346,35 +332,45 @@ class CopyManga extends MangaSource {
   ChapterListResult parseChapterList(dynamic response, String mangaId) {
     final data = response as Map<String, dynamic>;
     if (data['code'] != 200) {
-      return const ChapterListResult(chapters: []);
+      throw Exception('CopyManga chapter list API failed: ${data['message']}');
+    }
+    final results = data['results'] as Map<String, dynamic>? ?? const {};
+    final list = results['list'] as List? ?? const [];
+
+    final chapters = list.map((raw) {
+      final ch = raw as Map<String, dynamic>;
+      final pathWord = ch['comic_path_word'] as String? ?? mangaId;
+      final uuid = ch['uuid'] as String;
+      return ChapterItem(
+        id: uuid,
+        mangaId: pathWord,
+        title: ch['name'] as String? ?? '',
+        href: '$_baseUrl/comic/$pathWord/chapter/$uuid',
+      );
+    }).toList();
+
+    final total = (results['total'] as num?)?.toInt() ?? chapters.length;
+    final limit = (results['limit'] as num?)?.toInt() ?? _chapterPageSize;
+    final offset = (results['offset'] as num?)?.toInt() ?? 0;
+
+    final count = _groupCountByManga[mangaId];
+    if (count != null) {
+      // 倒序分页模式：本页倒序，offset 已到 0 即为最后一页。
+      final canLoadMore = chapters.isNotEmpty && offset > 0;
+      final page = ((count - offset - limit) / _chapterPageSize).round() + 1;
+      return ChapterListResult(
+        chapters: chapters.reversed.toList(),
+        canLoadMore: canLoadMore,
+        nextPage: canLoadMore ? page + 1 : null,
+      );
     }
 
-    final encrypted = data['results'] as String;
-    final decrypted = aesDecrypt(encrypted, _mangaKey);
-    final chapterData = _parseJson(decrypted) as Map<String, dynamic>;
-
-    final build = chapterData['build'] as Map<String, dynamic>;
-    final pathWord = build['path_word'] as String;
-    final groups = chapterData['groups'] as Map<String, dynamic>;
-
-    final allChapters = <ChapterItem>[];
-
-    for (final entry in groups.entries) {
-      final group = entry.value as Map<String, dynamic>;
-      final chapters = group['chapters'] as List;
-      for (final ch in chapters) {
-        allChapters.add(ChapterItem(
-          id: ch['id'] as String,
-          mangaId: pathWord,
-          title: ch['name'] as String,
-          href: '$_baseUrl/comic/$pathWord/chapter/${ch['id']}',
-        ));
-      }
-    }
+    final canLoadMore = chapters.isNotEmpty && offset + limit < total;
 
     return ChapterListResult(
-      chapters: allChapters.reversed.toList(),
-      canLoadMore: false,
+      chapters: chapters,
+      canLoadMore: canLoadMore,
+      nextPage: canLoadMore ? (offset ~/ limit) + 2 : null,
     );
   }
 
@@ -382,12 +378,9 @@ class CopyManga extends MangaSource {
   FetchConfig prepareChapterFetch(String mangaId, String chapterId, int page,
       {dynamic extra}) {
     return FetchConfig(
-      url: '$_appApiUrl/comic/$mangaId/chapter2/$chapterId',
-      headers: _buildAppHeaders(),
-      queryParameters: {
-        'in_mainland': 'true',
-        'request_id': '',
-      },
+      url: '$_apiUrl/comic/$mangaId/chapter2/$chapterId',
+      headers: _apiHeaders,
+      queryParameters: const {'platform': '1'},
     );
   }
 
@@ -523,57 +516,6 @@ class CopyManga extends MangaSource {
     }
 
     return reordered.cast<ChapterImage>();
-  }
-
-  Map<String, String> _buildAppHeaders() {
-    final now = DateTime.now();
-    final timestamp = (now.millisecondsSinceEpoch ~/ 1000).toString();
-    final date =
-        '${now.year}.${now.month.toString().padLeft(2, '0')}.${now.day.toString().padLeft(2, '0')}';
-    final signature = Hmac(
-      sha256,
-      base64Decode(_appSignatureSecret),
-    ).convert(utf8.encode(timestamp)).toString();
-
-    return {
-      'User-Agent': 'COPY/$_appVersion',
-      'source': 'copyApp',
-      'deviceinfo': _deviceInfo,
-      'dt': date,
-      'platform': '3',
-      'referer': 'com.copymanga.app-$_appVersion',
-      'version': _appVersion,
-      'device': _device,
-      'pseudoid': _pseudoId,
-      'Accept': 'application/json',
-      'region': '0',
-      'authorization': 'Token',
-      'umstring': _appUmString,
-      'x-auth-timestamp': timestamp,
-      'x-auth-signature': signature,
-    };
-  }
-
-  String _generateDeviceInfo() {
-    final first = 1000000 + _random.nextInt(9000000);
-    final second = 1000 + _random.nextInt(9000);
-    return '${first}V-$second';
-  }
-
-  String _generateDevice() {
-    String randomUpper() => String.fromCharCode(65 + _random.nextInt(26));
-    String randomDigit() => _random.nextInt(10).toString();
-
-    return '${randomUpper()}${randomUpper()}${randomDigit()}${randomUpper()}.${randomDigit()}${randomDigit()}${randomDigit()}${randomDigit()}${randomDigit()}${randomDigit()}.${randomDigit()}${randomDigit()}${randomDigit()}';
-  }
-
-  String _generatePseudoId() {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    final buffer = StringBuffer();
-    for (var i = 0; i < 16; i++) {
-      buffer.write(chars[_random.nextInt(chars.length)]);
-    }
-    return buffer.toString();
   }
 
   dynamic _parseJson(String text) {
