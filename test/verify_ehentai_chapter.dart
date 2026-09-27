@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:comic_reader/data/sources/ehentai.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
 import 'package:comic_reader/core/models/fetch_config.dart';
@@ -45,11 +47,9 @@ void main() async {
   
   // Step 3: If we have image page URLs, try fetching one
   if (result.nextExtra != null) {
-    import 'dart:convert';
-    // Can't import above, let's use raw parsing
-    final allUrls = result.nextExtra!;
-    // Extract first URL from JSON array
-    final firstUrl = allUrls.split('"')[1];
+    // nextExtra 是图片页 URL 的 JSON 数组
+    final allUrls = (jsonDecode(result.nextExtra!) as List).cast<String>();
+    final firstUrl = allUrls.first;
     print('\n--- Fetching image page: $firstUrl ---');
     
     final imgResp = await httpClient.execute(FetchConfig(

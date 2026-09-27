@@ -134,6 +134,7 @@ class _WebProxySectionState extends State<WebProxySection> {
         _configUrl,
         data: {'proxy': newProxy},
       );
+      if (!mounted) return;
       if (response.data['status'] == 'ok') {
         setState(() {
           _currentProxy = newProxy;
@@ -141,8 +142,11 @@ class _WebProxySectionState extends State<WebProxySection> {
         });
       }
     } catch (e) {
+      debugPrint('[proxy] 保存代理失败: $e');
+      if (!mounted) return;
+      final msg = e.toString();
       setState(() {
-        _status = '设置失败: ${e.toString().substring(0, 50)}';
+        _status = '设置失败: ${msg.length > 50 ? msg.substring(0, 50) : msg}';
       });
     }
   }

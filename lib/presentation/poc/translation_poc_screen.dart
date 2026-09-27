@@ -23,45 +23,49 @@ class _TranslationPocScreenState extends State<TranslationPocScreen> {
   ui.Image? _sourceImage;
   bool _showComposed = false;
 
+  void _setStateIfMounted(VoidCallback fn) {
+    if (mounted) setState(fn);
+  }
+
   Future<void> _downloadModels() async {
-    setState(() {
+    _setStateIfMounted(() {
       _busy = true;
       _status = '下载模型中...';
     });
     try {
       final manager = GetIt.instance<TranslationModelManager>();
       await manager.downloadAll(onProgress: (file, received, total) {
-        setState(() => _status = '下载 $file: $received / $total');
+        _setStateIfMounted(() => _status = '下载 $file: $received / $total');
       });
-      setState(() => _status = '模型已就绪');
+      _setStateIfMounted(() => _status = '模型已就绪');
     } catch (e) {
-      setState(() => _status = '下载失败: $e');
+      _setStateIfMounted(() => _status = '下载失败: $e');
     } finally {
-      setState(() => _busy = false);
+      _setStateIfMounted(() => _busy = false);
     }
   }
 
   Future<void> _clearCache() async {
-    setState(() {
+    _setStateIfMounted(() {
       _busy = true;
       _status = '清空缓存中...';
     });
     try {
       final store = GetIt.instance<TranslationCacheStore>();
       await store.clearChapter('debug_source', 'debug_manga', 'debug_chapter');
-      setState(() {
+      _setStateIfMounted(() {
         _result = null;
         _status = '缓存已清空，可重新翻译';
       });
     } catch (e) {
-      setState(() => _status = '清空缓存失败: $e');
+      _setStateIfMounted(() => _status = '清空缓存失败: $e');
     } finally {
-      setState(() => _busy = false);
+      _setStateIfMounted(() => _busy = false);
     }
   }
 
   Future<void> _pickAndTranslate() async {
-    setState(() {
+    _setStateIfMounted(() {
       _busy = true;
       _status = '选择图片...';
     });
@@ -69,13 +73,13 @@ class _TranslationPocScreenState extends State<TranslationPocScreen> {
       final picked =
           await ImagePicker().pickImage(source: ImageSource.gallery);
       if (picked == null) {
-        setState(() {
+        _setStateIfMounted(() {
           _busy = false;
           _status = '已取消';
         });
         return;
       }
-      setState(() => _status = '识别 + 翻译中...');
+      _setStateIfMounted(() => _status = '识别 + 翻译中...');
       final bytes = await picked.readAsBytes();
       final codec = await ui.instantiateImageCodec(bytes);
       final frame = await codec.getNextFrame();
@@ -87,15 +91,15 @@ class _TranslationPocScreenState extends State<TranslationPocScreen> {
         0,
         Uint8List.fromList(bytes),
       );
-      setState(() {
+      _setStateIfMounted(() {
         _result = result;
         _sourceImage = frame.image;
         _status = '完成，共 ${result.regions.length} 区域';
       });
     } catch (e) {
-      setState(() => _status = '出错: $e');
+      _setStateIfMounted(() => _status = '出错: $e');
     } finally {
-      setState(() => _busy = false);
+      _setStateIfMounted(() => _busy = false);
     }
   }
 
