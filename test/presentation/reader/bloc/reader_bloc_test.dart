@@ -14,6 +14,7 @@ import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _MockMangaRepository extends Mock implements MangaRepository {}
@@ -120,6 +121,37 @@ void main() {
         translationPipeline: translationPipeline,
         loadImageBytes: fakeLoadImageBytes,
       );
+
+  final historyErrors = <LogRecord>[];
+  StreamSubscription<LogRecord>? logSubscription;
+  blocTest<ReaderBloc, ReaderState>(
+    'logs history persistence failures without unhandled asynchronous errors',
+    setUp: () {
+      historyErrors.clear();
+      logSubscription = Logger.root.onRecord.listen(historyErrors.add);
+      when(() => readingHistoryStore.markChapterRead(any(), any(), any()))
+          .thenAnswer((_) async => throw StateError('history failed'));
+      when(() => readingHistoryStore.addHistory(any()))
+          .thenAnswer((_) async => throw StateError('timeline failed'));
+    },
+    build: buildBloc,
+    seed: () => const ReaderState(
+      status: ReaderStatus.loaded,
+      sourceId: 'copy',
+      mangaId: 'manga',
+      chapterId: 'chapter',
+      isProgressiveLoading: true,
+    ),
+    act: (bloc) => bloc.add(const ImagesUpdated(images: [], isComplete: true)),
+    wait: const Duration(milliseconds: 20),
+    verify: (_) {
+      expect(historyErrors.where((record) => record.level >= Level.WARNING),
+          hasLength(2));
+    },
+    tearDown: () async {
+      await logSubscription?.cancel();
+    },
+  );
 
   blocTest<ReaderBloc, ReaderState>(
     'emits error when chapter stream errors before first batch',

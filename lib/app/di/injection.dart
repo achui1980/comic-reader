@@ -44,6 +44,7 @@ import 'package:comic_reader/data/sources/manga51.dart';
 import 'package:comic_reader/data/sources/hanabi_manga.dart';
 import 'package:comic_reader/data/sources/manwaye.dart';
 import 'package:comic_reader/data/sources/mycomic.dart';
+import 'package:comic_reader/data/sources/hongguo_manga.dart';
 import 'package:comic_reader/data/repositories/manga_repository_impl.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
 import 'package:comic_reader/data/local/local_storage.dart';
@@ -207,6 +208,7 @@ void configureDependencies() {
   registry.register(HanabiManga());
   registry.register(Manwaye());
   registry.register(MyComic());
+  registry.register(HongguoManga());
   getIt.registerSingleton<SourceRegistry>(registry);
 
   // Repository

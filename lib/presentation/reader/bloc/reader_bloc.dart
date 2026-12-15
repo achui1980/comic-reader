@@ -107,9 +107,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     emit(state.copyWith(
       layoutMode: layoutMode,
       direction: direction,
-      cropBorders: s.cropBorders,
       scaleType: s.scaleType,
-      splitWidePages: s.splitWidePages,
       showPageNumber: s.showPageNumber,
       tapZonesInvert: s.tapZonesInvert,
       showTapZones: s.showTapZones,

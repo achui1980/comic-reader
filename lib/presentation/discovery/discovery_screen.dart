@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -39,14 +40,22 @@ class _DiscoveryView extends StatelessWidget {
       appBar: AppBar(
         title: const Text('发现'),
         actions: [
+          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS)
+            IconButton(
+              icon: const Icon(Icons.menu_book_outlined),
+              tooltip: '红果漫画',
+              onPressed: () => context.push(AppRoutes.hongguoReader),
+            ),
           BlocBuilder<DiscoveryCubit, DiscoveryState>(
-            buildWhen: (previous, current) => previous.viewMode != current.viewMode,
+            buildWhen: (previous, current) =>
+                previous.viewMode != current.viewMode,
             builder: (context, state) {
               final isGrid = state.viewMode == DiscoveryViewMode.grid;
               return IconButton(
                 icon: Icon(isGrid ? Icons.view_list : Icons.grid_view),
                 tooltip: isGrid ? '切换到列表' : '切换到网格',
-                onPressed: () => context.read<DiscoveryCubit>().toggleViewMode(),
+                onPressed: () =>
+                    context.read<DiscoveryCubit>().toggleViewMode(),
               );
             },
           ),
@@ -89,8 +98,10 @@ class _DiscoveryView extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               ...state.filterOptions.map((option) {
-                final selected = state.filters[option.name] ?? option.defaultValue;
-                final selectedLabel = option.choices
+                final selected =
+                    state.filters[option.name] ?? option.defaultValue;
+                final selectedLabel =
+                    option.choices
                         .where((c) => c.value == selected)
                         .map((c) => c.label)
                         .firstOrNull ??
@@ -98,9 +109,13 @@ class _DiscoveryView extends StatelessWidget {
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: ChoiceChip(
-                    label: Text(selectedLabel, style: const TextStyle(fontSize: 12)),
+                    label: Text(
+                      selectedLabel,
+                      style: const TextStyle(fontSize: 12),
+                    ),
                     selected: selected != option.defaultValue,
-                    onSelected: (_) => _showFilterPicker(context, option, cubit),
+                    onSelected: (_) =>
+                        _showFilterPicker(context, option, cubit),
                   ),
                 );
               }),
@@ -111,7 +126,11 @@ class _DiscoveryView extends StatelessWidget {
     );
   }
 
-  void _showSourcePicker(BuildContext context, SourceRegistry registry, DiscoveryCubit cubit) {
+  void _showSourcePicker(
+    BuildContext context,
+    SourceRegistry registry,
+    DiscoveryCubit cubit,
+  ) {
     final sources = registry.enabled;
     showModalBottomSheet(
       context: context,
@@ -144,7 +163,8 @@ class _DiscoveryView extends StatelessWidget {
                 final manual = await showLoginDialog(context, sources[i]);
                 if (manual != true) return;
               }
-            } else if (sources[i].isAuthenticated && sources[i].needsSessionRefresh) {
+            } else if (sources[i].isAuthenticated &&
+                sources[i].needsSessionRefresh) {
               // Already authenticated but the token is nearing expiry:
               // proactively refresh silently. A failed refresh just falls
               // through to the normal lazy isAuthenticated check on the
@@ -158,7 +178,11 @@ class _DiscoveryView extends StatelessWidget {
     );
   }
 
-  void _showFilterPicker(BuildContext context, FilterOption option, DiscoveryCubit cubit) {
+  void _showFilterPicker(
+    BuildContext context,
+    FilterOption option,
+    DiscoveryCubit cubit,
+  ) {
     showModalBottomSheet(
       context: context,
       builder: (ctx) => ListView.builder(
@@ -182,7 +206,8 @@ class _DiscoveryView extends StatelessWidget {
           return const Center(child: CircularProgressIndicator());
         }
         if (state.status == DiscoveryStatus.error && state.manga.isEmpty) {
-          final isCfError = state.errorMessage?.contains('CloudflareException') == true ||
+          final isCfError =
+              state.errorMessage?.contains('CloudflareException') == true ||
               state.errorMessage?.contains('Cloudflare') == true;
           return Center(
             child: Column(
@@ -195,7 +220,9 @@ class _DiscoveryView extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  isCfError ? '需要完成 Cloudflare 验证' : (state.errorMessage ?? '加载失败'),
+                  isCfError
+                      ? '需要完成 Cloudflare 验证'
+                      : (state.errorMessage ?? '加载失败'),
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 16),
@@ -205,7 +232,9 @@ class _DiscoveryView extends StatelessWidget {
                       final verified = await showCloudflareDialog(
                         context,
                         sourceId: state.sourceId,
-                        sourceName: GetIt.instance<SourceRegistry>().get(state.sourceId)?.name,
+                        sourceName: GetIt.instance<SourceRegistry>()
+                            .get(state.sourceId)
+                            ?.name,
                       );
                       // Auto-retry after returning from verification WebView
                       if (verified && context.mounted) {
@@ -217,7 +246,8 @@ class _DiscoveryView extends StatelessWidget {
                   ),
                 if (isCfError) const SizedBox(height: 8),
                 ElevatedButton(
-                  onPressed: () => context.read<DiscoveryCubit>().loadDiscovery(),
+                  onPressed: () =>
+                      context.read<DiscoveryCubit>().loadDiscovery(),
                   child: const Text('重试'),
                 ),
               ],
@@ -252,7 +282,9 @@ class _DiscoveryView extends StatelessWidget {
                     itemCount: state.manga.length + (state.hasMore ? 1 : 0),
                     itemBuilder: (context, index) {
                       if (index >= state.manga.length) {
-                        return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+                        return const Center(
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        );
                       }
                       return MangaGridCard(manga: state.manga[index]);
                     },
@@ -269,7 +301,9 @@ class _DiscoveryView extends StatelessWidget {
                       if (index >= state.manga.length) {
                         return const Padding(
                           padding: EdgeInsets.all(16),
-                          child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                          child: Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
                         );
                       }
                       return MangaListItem(manga: state.manga[index]);
@@ -281,4 +315,3 @@ class _DiscoveryView extends StatelessWidget {
     );
   }
 }
-

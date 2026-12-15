@@ -422,7 +422,8 @@ class ChapterImagePipeline {
     String? mangaId,
     String? chapterId,
   }) async* {
-    const maxConcurrent = 4;
+    // 每页解扰瞬时占用约 21MB，移动端 4 路并发约 84MB，低端机有 OOM 风险。
+    final maxConcurrent = _isMobile ? 2 : 4;
     if (images.isEmpty) return;
 
     final results = List<ChapterImage?>.filled(images.length, null);
@@ -596,3 +597,9 @@ class ChapterImagePipeline {
     }
   }
 }
+
+/// Android/iOS 视为移动端（按目标平台判断，Web 上也能安全求值）。
+bool get _isMobile =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS);

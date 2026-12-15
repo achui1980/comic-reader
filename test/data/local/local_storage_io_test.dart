@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:comic_reader/data/local/local_storage_io.dart';
+import 'package:comic_reader/data/local/local_storage.dart';
+import 'package:comic_reader/data/local/reading_history_store.dart';
 
 class FakePathProviderPlatform extends PathProviderPlatform
     with MockPlatformInterfaceMixin {
@@ -41,6 +44,60 @@ void main() {
   });
 
   group('StorageBackend.writeString (atomic write)', () {
+    test('concurrent writes are ordered and keep the latest complete value', () async {
+      final otherBackend = StorageBackend();
+      final values = List.generate(30, (index) => jsonEncode({
+            'index': index,
+            'data': List.filled(4096, '$index').join(),
+          }));
+
+      await Future.wait([
+        for (var index = 0; index < values.length; index++)
+          (index.isEven ? backend : otherBackend)
+              .writeString('history', values[index]),
+      ]);
+
+      expect(await backend.readString('history'), values.last);
+    });
+
+    test('concurrent initial history updates both survive', () async {
+      final store = ReadingHistoryStore(storage: LocalStorage());
+
+      await Future.wait([
+        store.saveProgress('source', 'book', 'chapter', 7),
+        store.markChapterRead('source', 'book', 'chapter'),
+      ]);
+
+      final history = jsonDecode((await backend.readString('reading_history'))!)
+          as Map<String, dynamic>;
+      expect((history['source_book'] as Map)['page'], 7);
+      expect(history['source_book_chapters'], ['chapter']);
+    });
+
+    test('concurrent initial timeline updates both survive', () async {
+      final store = ReadingHistoryStore(storage: LocalStorage());
+      HistoryEntry entry(String id) => HistoryEntry(
+            sourceId: 'source',
+            mangaId: id,
+            mangaTitle: id,
+            coverUrl: '',
+            chapterId: 'chapter',
+            chapterTitle: '',
+            page: 0,
+            timestamp: '2026-01-01',
+          );
+
+      await Future.wait([
+        store.addHistory(entry('book1')),
+        store.addHistory(entry('book2')),
+      ]);
+
+      final data = jsonDecode((await backend.readString('reading_timeline'))!)
+          as Map<String, dynamic>;
+      expect((data['items'] as List).map((item) => item['mangaId']),
+          containsAll(['book1', 'book2']));
+    });
+
     test('writes content readable back via readString', () async {
       await backend.writeString('favorites', '{"ids":[1,2,3]}');
       expect(await backend.readString('favorites'), '{"ids":[1,2,3]}');

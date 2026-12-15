@@ -10,6 +10,7 @@ import 'package:comic_reader/presentation/reader/reader_screen.dart';
 import 'package:comic_reader/presentation/settings/settings_screen.dart';
 import 'package:comic_reader/presentation/webview/webview_screen.dart';
 import 'package:comic_reader/presentation/poc/translation_poc_screen.dart';
+import 'package:comic_reader/presentation/hongguo/hongguo_reader_screen.dart';
 import 'package:comic_reader/presentation/shell/app_shell.dart';
 import 'routes.dart';
 
@@ -114,6 +115,10 @@ class AppRouter {
       GoRoute(
         path: AppRoutes.pocTranslation,
         builder: (context, state) => const TranslationPocScreen(),
+      ),
+      GoRoute(
+        path: AppRoutes.hongguoReader,
+        builder: (context, state) => const HongguoReaderScreen(),
       ),
     ],
   );

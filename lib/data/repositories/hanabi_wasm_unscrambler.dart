@@ -1,7 +1,9 @@
-import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:path_provider/path_provider.dart';
 import 'package:wasm_run/wasm_run.dart';
 
 /// Loads hanabimanga.com's official `/reader.wasm` module and invokes its
@@ -22,18 +24,35 @@ class HanabiWasmUnscrambler {
   WasmFunction? _addStackFn;
   static bool _libSetUp = false;
 
+  /// 进行中的加载任务。并发调用 [ensureLoaded] 时共用同一个 Future，
+  /// 避免每路各自下载 + 编译一次 WASM 并泄漏多余实例。失败时清空以便重试。
+  Future<void>? _loading;
+
+  static const String _cacheFileName = 'hanabi_reader.wasm';
+  static const int _maxDownloadAttempts = 3;
+
   /// Loads and instantiates the WASM module if not already loaded.
   /// Pass [wasmBytesOverride] (e.g. in tests) to skip the network download
   /// and use pre-fetched bytes instead.
-  Future<void> ensureLoaded({Uint8List? wasmBytesOverride}) async {
-    if (_instance != null) return;
+  Future<void> ensureLoaded({Uint8List? wasmBytesOverride}) {
+    if (_instance != null) return Future.value();
+    final pending = _loading;
+    if (pending != null) return pending;
+    final future = _load(wasmBytesOverride);
+    _loading = future;
+    future.catchError((Object _) {
+      if (identical(_loading, future)) _loading = null;
+    });
+    return future;
+  }
 
+  Future<void> _load(Uint8List? wasmBytesOverride) async {
     if (!_libSetUp) {
       await WasmRunLibrary.setUp(isFlutter: true, loadAsset: rootBundle.load);
       _libSetUp = true;
     }
 
-    final bytes = wasmBytesOverride ?? await _downloadWasm();
+    final bytes = wasmBytesOverride ?? await _loadWasmBytes();
 
     final module = await compileWasmModule(
       bytes,
@@ -88,13 +107,81 @@ class HanabiWasmUnscrambler {
     _addStackFn = addStackFn;
   }
 
+  /// 优先读磁盘缓存；缓存不存在或损坏时再联网下载（带重试），成功后写回缓存。
+  /// 这样冷启动不必每次重下，且下载一次后即使该域名暂时不可达也能用。
+  Future<Uint8List> _loadWasmBytes() async {
+    final cacheFile = await _cacheFile();
+    if (cacheFile != null) {
+      try {
+        if (await cacheFile.exists()) {
+          final cached = await cacheFile.readAsBytes();
+          if (_looksLikeWasm(cached)) return cached;
+          debugPrint('[hanabi-wasm] 缓存文件不是合法 wasm，重新下载');
+        }
+      } catch (e) {
+        debugPrint('[hanabi-wasm] 读取 wasm 缓存失败: $e');
+      }
+    }
+
+    final bytes = await _downloadWasm();
+    if (cacheFile != null) {
+      try {
+        final tmp = File('${cacheFile.path}.tmp');
+        await tmp.writeAsBytes(bytes, flush: true);
+        await tmp.rename(cacheFile.path);
+      } catch (e) {
+        debugPrint('[hanabi-wasm] 写入 wasm 缓存失败: $e');
+      }
+    }
+    return bytes;
+  }
+
+  Future<File?> _cacheFile() async {
+    if (kIsWeb) return null;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      return File('${dir.path}/$_cacheFileName');
+    } catch (e) {
+      debugPrint('[hanabi-wasm] 获取缓存目录失败: $e');
+      return null;
+    }
+  }
+
+  static bool _looksLikeWasm(Uint8List bytes) =>
+      bytes.length > 8 &&
+      bytes[0] == 0x00 &&
+      bytes[1] == 0x61 &&
+      bytes[2] == 0x73 &&
+      bytes[3] == 0x6d;
+
   Future<Uint8List> _downloadWasm() async {
-    final dio = Dio();
-    final response = await dio.get<List<int>>(
-      _wasmUrl,
-      options: Options(responseType: ResponseType.bytes),
-    );
-    return Uint8List.fromList(response.data!);
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 30),
+    ));
+    Object? lastError;
+    for (var attempt = 1; attempt <= _maxDownloadAttempts; attempt++) {
+      try {
+        final response = await dio.get<List<int>>(
+          _wasmUrl,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final data = response.data;
+        if (data == null) throw Exception('reader.wasm 响应为空');
+        final bytes = Uint8List.fromList(data);
+        if (!_looksLikeWasm(bytes)) {
+          throw Exception('reader.wasm 响应不是合法 wasm（${bytes.length} 字节）');
+        }
+        return bytes;
+      } catch (e) {
+        lastError = e;
+        debugPrint('[hanabi-wasm] 下载 reader.wasm 第 $attempt 次失败: $e');
+        if (attempt < _maxDownloadAttempts) {
+          await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
+        }
+      }
+    }
+    throw Exception('reader.wasm 下载失败: $lastError');
   }
 
   int _writeBytes(Uint8List bytes) {

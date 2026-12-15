@@ -10,6 +10,7 @@ class AppRoutes {
   static const settings = '/settings';
   static const webview = '/webview/:sourceId';
   static const pocTranslation = '/poc/translation';
+  static const hongguoReader = '/hongguo-reader';
 
   /// Build detail path with parameters.
   ///

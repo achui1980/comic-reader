@@ -258,6 +258,19 @@ Web 端由于浏览器跨域限制，需要本地 CORS 代理：
 
 ---
 
+## 红果漫画密钥注册（macOS）
+
+红果漫画复用本机 `~/soft/hongguo-reader-demo` 的设备身份、签名器和密钥库。首次配置或更新密钥注册助手时，需在项目根目录执行：
+
+```bash
+cargo build --manifest-path tools/hongguo_key_helper/Cargo.toml --target-dir build/hongguo_key_helper
+cp -n build/hongguo_key_helper/debug/hongguo-key-helper "$HOME/Library/Application Support/hongguo-reader-demo/runtime-assets/hongguo-key-helper"
+```
+
+`cp -n` 不会覆盖已有助手；更新时须先确认旧文件可替换。注册结果不明确时，保留待确认标记，并按桌面阅读器的恢复流程检查，应用不会自动重试。
+
+---
+
 ## 需要登录的源
 
 部分源必须登录后才能取到内容。入口统一在 **设置 → 插件管理 → 对应源「验证」**，也可在发现页切换源时触发（未登录的源会带一个橙色登录标记）。

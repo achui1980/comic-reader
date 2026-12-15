@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:comic_reader/data/local/favorites_store.dart';
 import 'package:comic_reader/data/local/reading_history_store.dart';
+import 'package:comic_reader/data/sources/hongguo_manga.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
 import 'package:comic_reader/presentation/detail/bloc/detail_cubit.dart';
@@ -38,6 +39,51 @@ void main() {
         sourceId: sourceId,
         mangaId: mangaId,
       );
+
+  test('Hongguo detail loads the complete directory instead of anchors', () async {
+    const bookId = '7120521810789010445';
+    final source = HongguoManga();
+    final detail = source.parseMangaInfo({
+      'code': 0,
+      'data': {
+        'book_name': '最后一个阴阳先生',
+        'first_chapter_item_id': '1',
+        'second_chapter_item_id': '2',
+        'last_chapter_item_id': '4',
+      },
+    }, bookId);
+    final directory = source.parseChapterList({
+      'code': 0,
+      'data': {
+        'item_data_list': [
+          {'item_id': '1', 'title': '第1话'},
+          {'item_id': '2', 'title': '第2话'},
+          {'item_id': '3', 'title': '第3话'},
+          {'item_id': '4', 'title': '第4话'},
+        ],
+      },
+    }, bookId);
+    when(() => mockRepository.getMangaInfo('hongguo', bookId))
+        .thenAnswer((_) async => detail);
+    when(() => mockRepository.getChapterList('hongguo', bookId, 1))
+        .thenAnswer((_) async => directory);
+    when(() => mockFavoritesStore.isFavorite('hongguo', bookId))
+        .thenAnswer((_) async => false);
+    when(() => mockHistoryStore.getReadChapters('hongguo', bookId))
+        .thenAnswer((_) async => <String>{});
+    final cubit = DetailCubit(
+      repository: mockRepository,
+      favoritesStore: mockFavoritesStore,
+      historyStore: mockHistoryStore,
+      sourceId: 'hongguo',
+      mangaId: bookId,
+    );
+
+    await cubit.loadDetail();
+    expect(cubit.state.chapters.map((chapter) => chapter.id), ['1', '2', '3', '4']);
+    verify(() => mockRepository.getChapterList('hongguo', bookId, 1)).called(1);
+    await cubit.close();
+  });
 
   group('loadChapters', () {
     blocTest<DetailCubit, DetailState>(

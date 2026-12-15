@@ -83,9 +83,7 @@ class ReaderState extends Equatable {
   final bool isProgressiveLoading;
 
   // --- Reader enhancements (phase 2) ---
-  final bool cropBorders;
   final ScaleType scaleType;
-  final bool splitWidePages;
   final bool showPageNumber;
   final bool tapZonesInvert;
   final bool showTapZones;
@@ -122,9 +120,7 @@ class ReaderState extends Equatable {
     this.chapterBoundaries = const [],
     this.isAppendingNext = false,
     this.isProgressiveLoading = false,
-    this.cropBorders = false,
     this.scaleType = ScaleType.fitWidth,
-    this.splitWidePages = false,
     this.showPageNumber = true,
     this.tapZonesInvert = false,
     this.showTapZones = false,
@@ -155,9 +151,7 @@ class ReaderState extends Equatable {
     List<ChapterBoundary>? chapterBoundaries,
     bool? isAppendingNext,
     bool? isProgressiveLoading,
-    bool? cropBorders,
     ScaleType? scaleType,
-    bool? splitWidePages,
     bool? showPageNumber,
     bool? tapZonesInvert,
     bool? showTapZones,
@@ -187,9 +181,7 @@ class ReaderState extends Equatable {
       chapterBoundaries: chapterBoundaries ?? this.chapterBoundaries,
       isAppendingNext: isAppendingNext ?? this.isAppendingNext,
       isProgressiveLoading: isProgressiveLoading ?? this.isProgressiveLoading,
-      cropBorders: cropBorders ?? this.cropBorders,
       scaleType: scaleType ?? this.scaleType,
-      splitWidePages: splitWidePages ?? this.splitWidePages,
       showPageNumber: showPageNumber ?? this.showPageNumber,
       tapZonesInvert: tapZonesInvert ?? this.tapZonesInvert,
       showTapZones: showTapZones ?? this.showTapZones,
@@ -249,9 +241,7 @@ class ReaderState extends Equatable {
         chapterBoundaries,
         isAppendingNext,
         isProgressiveLoading,
-        cropBorders,
         scaleType,
-        splitWidePages,
         showPageNumber,
         tapZonesInvert,
         showTapZones,

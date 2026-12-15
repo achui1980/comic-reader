@@ -80,20 +80,8 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _settingsStore.save(updated);
   }
 
-  Future<void> setCropBorders(bool enabled) async {
-    final updated = state.settings.copyWith(cropBorders: enabled);
-    emit(state.copyWith(settings: updated));
-    await _settingsStore.save(updated);
-  }
-
   Future<void> setScaleType(ScaleType type) async {
     final updated = state.settings.copyWith(scaleType: type);
-    emit(state.copyWith(settings: updated));
-    await _settingsStore.save(updated);
-  }
-
-  Future<void> setSplitWidePages(bool enabled) async {
-    final updated = state.settings.copyWith(splitWidePages: enabled);
     emit(state.copyWith(settings: updated));
     await _settingsStore.save(updated);
   }
