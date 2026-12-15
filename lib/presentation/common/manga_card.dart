@@ -23,6 +23,7 @@ class MangaGridCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
               child: MangaCoverImage(
                 imageUrl: manga.coverUrl,
+                mangaId: manga.id,
                 headers: manga.headers,
                 sourceId: manga.sourceId,
                 fit: BoxFit.cover,
@@ -85,6 +86,7 @@ class MangaListItem extends StatelessWidget {
                 height: 136,
                 child: MangaCoverImage(
                   imageUrl: manga.coverUrl,
+                  mangaId: manga.id,
                   headers: manga.headers,
                   sourceId: manga.sourceId,
                   fit: BoxFit.cover,

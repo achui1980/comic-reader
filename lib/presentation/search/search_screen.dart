@@ -475,6 +475,7 @@ class _SearchResultItem extends StatelessWidget {
           height: 64,
           child: MangaCoverImage(
             imageUrl: manga.coverUrl,
+            mangaId: manga.id,
             headers: manga.headers,
             sourceId: manga.sourceId,
             fit: BoxFit.cover,

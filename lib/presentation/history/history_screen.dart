@@ -94,6 +94,7 @@ class _HistoryView extends StatelessWidget {
                 )
               : MangaCoverImage(
                   imageUrl: e.coverUrl,
+                  mangaId: e.mangaId,
                   sourceId: e.sourceId,
                   fit: BoxFit.cover,
                 ),

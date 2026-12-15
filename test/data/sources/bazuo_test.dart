@@ -125,8 +125,11 @@ void main() {
       expect(result, hasLength(1));
       expect(result.first.id, 'wnacg-377305-remote');
       expect(result.first.sourceId, 'bazuo');
+      // qy0.ru covers expire with the six-hour `verify` signature, so they
+      // are routed through the site's stable thumbnail redirect.
       expect(result.first.coverUrl,
-          'https://img5.qy0.ru/data/3773/05/001.jpg');
+          'https://manga.bazuo.link/manga-app/api/wnacg-cover.jpg'
+          '?comic=wnacg-377305-remote&v=thumb-v5');
       expect(result.first.chapterCount, 1);
       expect(result.first.headers?['Referer'], isNotNull);
     });
@@ -327,6 +330,61 @@ void main() {
     test('tolerates a malformed body', () {
       final result = source.parseChapter('garbage', 'm', 'c', 1);
       expect(result.chapter.images, isEmpty);
+    });
+  });
+
+  group('resolveCoverUrl', () {
+    test('repairs a stale persisted hanman cover', () {
+      expect(
+        source.resolveCoverUrl(
+            'https://img5.qy0.ru/data/3323/81/0001.png', 'hanman-社团学姐-081452f2'),
+        'https://manga.bazuo.link/manga-app/api/wnacg-cover.jpg'
+        '?comic=hanman-%E7%A4%BE%E5%9B%A2%E5%AD%A6%E5%A7%90-081452f2'
+        '&v=hanman-thumb-v8',
+      );
+    });
+
+    test('keeps unsigned thumbnails and foreign hosts as-is', () {
+      const thumb = 'https://t4.qy0.ru/data/t/3748/25/1.jpg';
+      const other = 'https://img3.960173.xyz/comic/a/001.webp';
+      expect(source.resolveCoverUrl(thumb, 'wnacg-374825-remote'), thumb);
+      expect(source.resolveCoverUrl(other, 'r18cg-1'), other);
+    });
+  });
+
+  group('wnacg chapter signature refresh', () {
+    test('prepareChapterFetch uses the signing endpoint for wnacg works', () {
+      final config =
+          source.prepareChapterFetch('wnacg-348656-remote', 'aid-348656', 1);
+      final uri = Uri.parse(config.url);
+      expect(uri.path, '/manga-app/api/wnacg-chapter.js');
+      expect(uri.queryParameters['comic'], 'wnacg-348656-remote');
+      expect(uri.queryParameters['chapter'], 'aid-348656');
+      expect(uri.queryParameters['layout'], 'complete-v1');
+      expect(uri.queryParameters['fresh'], isNotNull);
+    });
+
+    test('split page-range chapters omit the complete layout', () {
+      final config = source.prepareChapterFetch(
+          'wnacg-348656-remote', 'aid-348656--p000151', 1);
+      expect(Uri.parse(config.url).queryParameters.containsKey('layout'),
+          isFalse);
+    });
+
+    test('parseChapter reads the signing endpoint payload', () {
+      final result = source.parseChapter({
+        'ok': true,
+        'comicId': 'wnacg-348656-remote',
+        'chapterId': 'aid-348656',
+        'pages': [
+          {'index': 1, 'src': 'https://img5.qy0.ru/data/1/01.jpg?verify=1-a'},
+          {'index': 2, 'src': 'https://img5.qy0.ru/data/1/02.jpg?verify=1-b'},
+        ],
+      }, 'wnacg-348656-remote', 'aid-348656', 1);
+      expect(result.chapter.images.map((i) => i.url), [
+        'https://img5.qy0.ru/data/1/01.jpg?verify=1-a',
+        'https://img5.qy0.ru/data/1/02.jpg?verify=1-b',
+      ]);
     });
   });
 

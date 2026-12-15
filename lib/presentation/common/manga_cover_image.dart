@@ -29,13 +29,27 @@ class MangaCoverImage extends StatefulWidget {
   final String sourceId;
   final BoxFit fit;
 
+  /// Lets the source repair stale persisted cover URLs (see
+  /// `MangaSource.resolveCoverUrl`). Omit when unknown.
+  final String? mangaId;
+
   const MangaCoverImage({
     super.key,
     required this.imageUrl,
     this.headers,
     required this.sourceId,
     this.fit = BoxFit.cover,
+    this.mangaId,
   });
+
+  /// [imageUrl] after the owning source had a chance to rewrite it.
+  String get effectiveUrl {
+    final id = mangaId;
+    if (id == null || imageUrl.isEmpty) return imageUrl;
+    if (!GetIt.instance.isRegistered<SourceRegistry>()) return imageUrl;
+    final source = GetIt.instance<SourceRegistry>().get(sourceId);
+    return source?.resolveCoverUrl(imageUrl, id) ?? imageUrl;
+  }
 
   @override
   State<MangaCoverImage> createState() => _MangaCoverImageState();
@@ -65,7 +79,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
 
   bool get _isWu55Encrypted =>
       widget.sourceId == Wu55Comic.sourceId &&
-      widget.imageUrl.contains('/static/upload/book/');
+      widget.effectiveUrl.contains('/static/upload/book/');
 
   /// Whether this cover's raw bytes need a per-source transform (typically
   /// decryption) before they can be decoded.
@@ -74,7 +88,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
   /// exposes the raw response bytes, so they take the manual fetch-and-decode
   /// path instead.
   bool get _needsByteTransform {
-    if (widget.imageUrl.isEmpty) return false;
+    if (widget.effectiveUrl.isEmpty) return false;
     if (!GetIt.instance.isRegistered<SourceRegistry>()) return false;
     final source = GetIt.instance<SourceRegistry>().get(widget.sourceId);
     return source != null && source.transformsImageBytes;
@@ -98,7 +112,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
   @override
   void didUpdateWidget(MangaCoverImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.imageUrl != widget.imageUrl) {
+    if (oldWidget.effectiveUrl != widget.effectiveUrl) {
       _decoded = null;
       _image?.dispose();
       _image = null;
@@ -115,7 +129,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
   }
 
   Future<void> _loadEncryptedCover() async {
-    final url = widget.imageUrl;
+    final url = widget.effectiveUrl;
 
     // Check memory cache
     if (_coverCache.containsKey(url)) {
@@ -200,7 +214,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
   /// Fetches a cover whose bytes are encrypted at rest, applies the owning
   /// source's byte transform, and decodes the result.
   Future<void> _loadTransformedCover() async {
-    final url = widget.imageUrl;
+    final url = widget.effectiveUrl;
 
     final cached = _transformedCoverCache[url];
     if (cached != null) {
@@ -307,7 +321,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
     }
 
     // Normal network image
-    if (widget.imageUrl.isEmpty) {
+    if (widget.effectiveUrl.isEmpty) {
       return _buildPlaceholder();
     }
 
@@ -336,9 +350,9 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
         // Nonce makes the viewId (and thus the <img> element) change after the
         // user passes the CF challenge, forcing a fresh load with cookies.
         final viewId =
-            'cover_${widget.sourceId}_${widget.imageUrl.hashCode}_$_reloadNonce';
+            'cover_${widget.sourceId}_${widget.effectiveUrl.hashCode}_$_reloadNonce';
         final directWidget = buildWebDirectImage(
-          imageUrl: widget.imageUrl,
+          imageUrl: widget.effectiveUrl,
           fit: widget.fit,
           viewId: viewId,
           onLoadError: () {
@@ -356,7 +370,7 @@ class _MangaCoverImageState extends State<MangaCoverImage> {
       }
     }
 
-    final resolvedUrl = ImageProxy.url(widget.imageUrl);
+    final resolvedUrl = ImageProxy.url(widget.effectiveUrl);
     return CachedNetworkImage(
       imageUrl: resolvedUrl,
       httpHeaders: ImageProxy.safeHeaders(widget.headers),

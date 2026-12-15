@@ -132,6 +132,7 @@ class _UpdatesView extends StatelessWidget {
                 )
               : MangaCoverImage(
                   imageUrl: chapter.coverUrl,
+                  mangaId: chapter.mangaId,
                   sourceId: chapter.sourceId,
                   fit: BoxFit.cover,
                 ),

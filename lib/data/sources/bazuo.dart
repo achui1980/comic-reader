@@ -231,7 +231,7 @@ class Bazuo extends MangaSource {
       id: mangaId,
       sourceId: sourceId,
       title: map['title'] as String? ?? mangaId,
-      coverUrl: map['cover'] as String? ?? '',
+      coverUrl: _resolveCover(map['cover'] as String? ?? '', mangaId),
       description: map['description'] as String?,
       author: map['author'] as String? ?? '',
       tags: tags,
@@ -258,10 +258,31 @@ class Bazuo extends MangaSource {
   @override
   FetchConfig prepareChapterFetch(String mangaId, String chapterId, int page,
       {dynamic extra}) {
+    // WNACG page URLs carry a `verify` signature that rotates every six hours,
+    // so the copy embedded in the static detail JSON is usually stale (403).
+    // The site's own reader re-signs them through this endpoint.
+    if (_wnacgIdPattern.hasMatch(mangaId)) {
+      final fresh =
+          DateTime.now().millisecondsSinceEpoch ~/ (15 * 60 * 1000);
+      final layout =
+          _splitChapterPattern.hasMatch(chapterId) ? '' : '&layout=complete-v1';
+      return FetchConfig(
+        url: '$_appBase/api/wnacg-chapter.js'
+            '?comic=${Uri.encodeQueryComponent(mangaId)}'
+            '&chapter=${Uri.encodeQueryComponent(chapterId)}'
+            '&fresh=$fresh$layout'
+            '&refresh=source-preflight-v1',
+        headers: _apiHeaders,
+        timeout: const Duration(seconds: 65),
+      );
+    }
     // Page URLs live inside the detail JSON, so re-fetch it and pick the
     // matching chapter in [parseChapter].
     return FetchConfig(url: _detailUrl(mangaId), headers: _apiHeaders);
   }
+
+  static final RegExp _wnacgIdPattern = RegExp(r'^wnacg-[1-9][0-9]*-remote$');
+  static final RegExp _splitChapterPattern = RegExp(r'--p[0-9]{6}$');
 
   @override
   ChapterResult parseChapter(
@@ -271,6 +292,16 @@ class Bazuo extends MangaSource {
     String title = '';
 
     final rawChapters = map?['chapters'];
+    // The wnacg signing endpoint answers with a flat `pages` list for the one
+    // requested chapter instead of the whole detail document.
+    final signedPages = rawChapters == null ? (map?['pages']) : null;
+    if (signedPages is List) {
+      for (final p in signedPages) {
+        final src = p is Map ? p['src']?.toString() : p?.toString();
+        if (src == null || src.isEmpty) continue;
+        images.add(ChapterImage(url: src, headers: _imageHeaders));
+      }
+    }
     if (rawChapters is List) {
       Map? target;
       for (final raw in rawChapters) {
@@ -343,9 +374,9 @@ class Bazuo extends MangaSource {
         id: itemId,
         sourceId: sourceId,
         title: raw['title']?.toString() ?? itemId,
-        coverUrl: (cover != null && cover.isNotEmpty)
-            ? cover
-            : (firstPage ?? ''),
+        coverUrl: _resolveCover(
+            (cover != null && cover.isNotEmpty) ? cover : (firstPage ?? ''),
+            itemId),
         author: raw['author']?.toString() ?? '',
         altTitles: _stringList(raw['titleAliases']),
         latestChapter: raw['latestChapterTitle'] as String?,
@@ -355,6 +386,28 @@ class Bazuo extends MangaSource {
       ));
     }
     return results;
+  }
+
+  /// WNACG (`*.qy0.ru`) full-size images need a `verify` signature that rotates
+  /// every six hours, so the raw cover URL soon answers 403. The site itself
+  /// renders these covers through a stable redirect to the unsigned thumbnail.
+  @override
+  String resolveCoverUrl(String coverUrl, String mangaId) =>
+      _resolveCover(coverUrl, mangaId);
+
+  String _resolveCover(String cover, String mangaId) {
+    final uri = Uri.tryParse(cover);
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host != 'qy0.ru' && !host.endsWith('.qy0.ru')) return cover;
+    // Unsigned `t*.qy0.ru/data/t/...` thumbnails never expire.
+    if (uri!.path.startsWith('/data/t/') || uri.path.startsWith('/data/thumb/')) {
+      return cover;
+    }
+    if (mangaId.isEmpty) return cover;
+    final version =
+        mangaId.startsWith('hanman-') ? 'hanman-thumb-v8' : 'thumb-v5';
+    return '$_appBase/api/wnacg-cover.jpg'
+        '?comic=${Uri.encodeQueryComponent(mangaId)}&v=$version';
   }
 
   /// Accepts either a decoded Map or a raw JSON string, since the fetch

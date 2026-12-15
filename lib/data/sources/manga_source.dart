@@ -102,6 +102,12 @@ abstract class MangaSource {
   /// the raw bytes before any decoding happens.
   bool get transformsImageBytes => false;
 
+  /// Rewrites a cover URL right before it is displayed. Defaults to identity.
+  ///
+  /// Covers are persisted in history/favorites, so a source whose image URLs
+  /// expire can repair stale stored values here, not only freshly parsed ones.
+  String resolveCoverUrl(String coverUrl, String mangaId) => coverUrl;
+
   /// Transforms raw downloaded image bytes. Defaults to the identity function.
   ///
   /// Only called when [transformsImageBytes] is true. Applies to covers,
