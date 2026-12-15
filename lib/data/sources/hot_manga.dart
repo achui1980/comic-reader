@@ -1,11 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'dart:convert';
-import 'dart:math';
-
-import 'package:crypto/crypto.dart';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/core/utils/crypto_utils.dart';
+import 'package:comic_reader/data/sources/copy_app_signer.dart';
 import 'package:comic_reader/data/sources/manga_source.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
@@ -22,17 +20,8 @@ class HotManga extends MangaSource {
 
   String _activeDomain = _domainInternational;
 
-  // APP API config (same signing scheme as CopyManga)
-  static const String _appVersion = '3.0.6';
-  static const String _appSignatureSecret =
-      'M2FmMDg1OTAzMTEwMzJlZmUwNjYwNTUwYTA1NjNhNTM=';
-  static const String _appUmString = 'b4c89ca4104ea9a97750314d791520ac';
-
   String _mangaKey = _defaultKey;
-  final Random _random = Random();
-  late final String _deviceInfo = _generateDeviceInfo();
-  late final String _device = _generateDevice();
-  late final String _pseudoId = _generatePseudoId();
+  final CopyAppSigner _signer = CopyAppSigner();
 
   static const _defaultKey = 'op0zzpvv.nmn.00p';
 
@@ -71,7 +60,8 @@ class HotManga extends MangaSource {
         'User-Agent': _userAgent,
         'Referer': _baseUrl,
         'Cookie': 'age=18; webp=1',
-        'Accept-Encoding': 'gzip, deflate, br',
+        // Dart/Dio 不支持 Brotli 解压，带 br 会拿到乱码导致解析失败
+        'Accept-Encoding': 'gzip, deflate',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       };
 
@@ -324,7 +314,7 @@ class HotManga extends MangaSource {
 
     // Parse title
     final titleMatch = RegExp(
-            r'comicParticulars-title-right[^>]*>\s*<h6[^>]*>(.*?)</h6',
+            r'comicParticulars-title-right[^>]*>.*?<h6[^>]*>(.*?)</h6',
             dotAll: true)
         .firstMatch(html);
     final title = titleMatch?.group(1)?.trim() ?? '';
@@ -456,7 +446,7 @@ class HotManga extends MangaSource {
     // Try APP API first for cleaner data
     return FetchConfig(
       url: '$_apiUrl/comic/$mangaId/chapter/$chapterId',
-      headers: _buildAppHeaders(),
+      headers: _signer.buildHeaders(),
       queryParameters: {
         'in_mainland': 'true',
         'request_id': '',
@@ -605,59 +595,6 @@ class HotManga extends MangaSource {
     }
 
     return reordered.cast<ChapterImage>();
-  }
-
-  Map<String, String> _buildAppHeaders() {
-    final now = DateTime.now();
-    final timestamp = (now.millisecondsSinceEpoch ~/ 1000).toString();
-    final date =
-        '${now.year}.${now.month.toString().padLeft(2, '0')}.${now.day.toString().padLeft(2, '0')}';
-    final signature = Hmac(
-      sha256,
-      base64Decode(_appSignatureSecret),
-    ).convert(utf8.encode(timestamp)).toString();
-
-    return {
-      'User-Agent': 'COPY/$_appVersion',
-      'source': 'copyApp',
-      'deviceinfo': _deviceInfo,
-      'dt': date,
-      'platform': '3',
-      'referer': 'com.copymanga.app-$_appVersion',
-      'version': _appVersion,
-      'device': _device,
-      'pseudoid': _pseudoId,
-      'Accept': 'application/json',
-      'region': '0',
-      'authorization': 'Token',
-      'umstring': _appUmString,
-      'x-auth-timestamp': timestamp,
-      'x-auth-signature': signature,
-      'Cookie': 'age=18; webp=1',
-    };
-  }
-
-  String _generateDeviceInfo() {
-    final first = 1000000 + _random.nextInt(9000000);
-    final second = 1000 + _random.nextInt(9000);
-    return '${first}V-$second';
-  }
-
-  String _generateDevice() {
-    String randomUpper() => String.fromCharCode(65 + _random.nextInt(26));
-    String randomDigit() => _random.nextInt(10).toString();
-
-    return '${randomUpper()}${randomUpper()}${randomDigit()}${randomUpper()}.${randomDigit()}${randomDigit()}${randomDigit()}${randomDigit()}${randomDigit()}${randomDigit()}.${randomDigit()}${randomDigit()}${randomDigit()}';
-  }
-
-  String _generatePseudoId() {
-    const chars =
-        'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    final buffer = StringBuffer();
-    for (var i = 0; i < 16; i++) {
-      buffer.write(chars[_random.nextInt(chars.length)]);
-    }
-    return buffer.toString();
   }
 
   dynamic _parseJson(String text) {

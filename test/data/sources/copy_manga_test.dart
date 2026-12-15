@@ -55,32 +55,29 @@ void main() {
       expect(config.queryParameters?['offset'], '0');
     });
 
-    test('prepareMangaInfoFetch 使用海外 comic2 接口', () {
+    test('prepareMangaInfoFetch 走 manga2026 的 comic2 接口并带签名头', () {
       final config = source.prepareMangaInfoFetch('one-piece');
-      expect(config.url, 'https://api.mangacopy.com/api/v3/comic2/one-piece');
-      expect(config.queryParameters?['platform'], '1');
-      expect(config.headers?['version'], '2025.08.15');
-      expect(config.headers?['platform'], '1');
+      expect(config.url, 'https://www.manga2026.com/api/v3/comic2/one-piece');
+      expect(config.queryParameters?['platform'], '3');
+      expect(config.headers?['version'], '3.0.6');
+      expect(config.headers?['x-auth-signature'], isNotEmpty);
     });
 
-    test('prepareChapterListFetch 默认 group 并按页计算 offset', () {
-      final config = source.prepareChapterListFetch('one-piece', 3);
+    test('prepareChapterListFetch 走 manga2026 网页章节接口', () {
+      final config = source.prepareChapterListFetch('one-piece', 1);
       expect(config?.url,
-          'https://api.mangacopy.com/api/v3/comic/one-piece/group/default/chapters');
-      expect(config?.queryParameters?['limit'], '100');
-      expect(config?.queryParameters?['offset'], '200');
+          'https://www.manga2026.com/comicdetail/one-piece/chapters');
     });
 
-    test('prepareChapterFetch 使用海外 chapter2 接口且无签名头', () {
+    test('prepareChapterFetch 走 manga2026 的 chapter 接口并带签名头', () {
       final config = source.prepareChapterFetch('one-piece', 'ch-001', 1);
       expect(
         config.url,
-        'https://api.mangacopy.com/api/v3/comic/one-piece/chapter2/ch-001',
+        'https://www.manga2026.com/api/v3/comic/one-piece/chapter/ch-001',
       );
-      expect(config.queryParameters?['platform'], '1');
-      expect(config.queryParameters?.containsKey('in_mainland'), isFalse);
-      expect(config.headers?['version'], '2025.08.15');
-      expect(config.headers?.containsKey('x-auth-signature'), isFalse);
+      expect(config.queryParameters?['in_mainland'], 'true');
+      expect(config.headers?['version'], '3.0.6');
+      expect(config.headers?['x-auth-signature'], isNotEmpty);
     });
   });
 
@@ -169,7 +166,7 @@ void main() {
       expect(result[0].id, 'found-manga');
     });
 
-    test('parseMangaInfo 解析 comic2 JSON 并记住 group', () {
+    test('parseMangaInfo 解析 comic2 JSON', () {
       final detail = source.parseMangaInfo({
         'code': 200,
         'results': {
@@ -202,115 +199,34 @@ void main() {
       expect(detail.status, MangaStatus.ongoing);
       expect(detail.latestChapter, '第1100话');
       expect(detail.updateTime, '2026-09-01');
-
-      // 没有 default 分组时取第一个分组
-      expect(source.prepareChapterListFetch('haizeiwang', 1)?.url,
-          contains('/group/tankobon/chapters'));
     });
 
-    test('parseChapterList 解析分页 JSON', () {
-      final result = source.parseChapterList({
-        'code': 200,
-        'results': {
-          'total': 150,
-          'limit': 100,
-          'offset': 0,
-          'list': [
-            {
-              'index': 0,
-              'uuid': 'ch-001',
-              'name': '第1话',
-              'comic_path_word': 'haizeiwang',
-            }
-          ],
-        },
-      }, 'haizeiwang');
+    test('parseChapterList 解密网页章节 JSON 并按最新在前排序', () {
+      final encrypted = _encryptCopyPayload('''
+        {"build": {"path_word": "haizeiwang"},
+         "groups": {
+           "default": {"chapters": [
+             {"id": "c1", "name": "第1话"},
+             {"id": "c2", "name": "第2话"}
+           ]},
+           "tankobon": {"chapters": [{"id": "v1", "name": "第1卷"}]}
+         }}
+      ''', '0p0zzpvv.nmn.oop');
 
-      expect(result.chapters, hasLength(1));
-      expect(result.chapters.first.id, 'ch-001');
+      final result = source.parseChapterList(
+          {'code': 200, 'results': encrypted}, 'haizeiwang');
+
+      expect(result.chapters.map((c) => c.id), ['v1', 'c2', 'c1']);
       expect(result.chapters.first.mangaId, 'haizeiwang');
-      expect(result.chapters.first.title, '第1话');
-      expect(result.canLoadMore, isTrue);
-      expect(result.nextPage, 2);
-    });
-
-    test('parseChapterList 最后一页不再加载', () {
-      final result = source.parseChapterList({
-        'code': 200,
-        'results': {
-          'total': 150,
-          'limit': 100,
-          'offset': 100,
-          'list': [
-            {'uuid': 'ch-150', 'name': '第150话', 'comic_path_word': 'x'}
-          ],
-        },
-      }, 'x');
+      expect(result.chapters[1].title, '第2话');
       expect(result.canLoadMore, isFalse);
-      expect(result.nextPage, isNull);
     });
 
-    group('已知章节总数时倒序分页', () {
-      late CopyManga src;
-
-      setUp(() {
-        src = CopyManga();
-        src.parseMangaInfo({
-          'code': 200,
-          'results': {
-            'comic': {'name': 'x'},
-            'groups': {
-              'default': {'path_word': 'default', 'count': 250},
-            },
-          },
-        }, 'x');
-      });
-
-      test('第 1 页取最后 100 章', () {
-        final config = src.prepareChapterListFetch('x', 1)!;
-        expect(config.queryParameters!['offset'], '150');
-        expect(config.queryParameters!['limit'], '100');
-      });
-
-      test('最后一页只取剩余章节', () {
-        final config = src.prepareChapterListFetch('x', 3)!;
-        expect(config.queryParameters!['offset'], '0');
-        expect(config.queryParameters!['limit'], '50');
-      });
-
-      test('本页倒序且计算下一页', () {
-        final result = src.parseChapterList({
-          'code': 200,
-          'results': {
-            'total': 250,
-            'limit': 100,
-            'offset': 150,
-            'list': [
-              {'uuid': 'c151', 'name': '第151话', 'comic_path_word': 'x'},
-              {'uuid': 'c152', 'name': '第152话', 'comic_path_word': 'x'},
-            ],
-          },
-        }, 'x');
-        expect(result.chapters.map((c) => c.id), ['c152', 'c151']);
-        expect(result.canLoadMore, isTrue);
-        expect(result.nextPage, 2);
-      });
-
-      test('offset 为 0 时不再加载', () {
-        final result = src.parseChapterList({
-          'code': 200,
-          'results': {
-            'total': 250,
-            'limit': 50,
-            'offset': 0,
-            'list': [
-              {'uuid': 'c1', 'name': '第1话', 'comic_path_word': 'x'},
-            ],
-          },
-        }, 'x');
-        expect(result.canLoadMore, isFalse);
-        expect(result.nextPage, isNull);
-      });
+    test('parseChapterList 错误码抛异常', () {
+      expect(
+        () => source.parseChapterList({'code': 210, 'message': 'x'}, 'x'),
+        throwsException,
+      );
     });
 
     test('parseChapter supports cct and contentKey variables', () {

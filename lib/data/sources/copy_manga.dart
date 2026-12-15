@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/core/utils/crypto_utils.dart';
+import 'package:comic_reader/data/sources/copy_app_signer.dart';
 import 'package:comic_reader/data/sources/manga_source.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
@@ -11,6 +12,18 @@ class CopyManga extends MangaSource {
   static const String _baseUrl = 'https://www.mangacopy.com';
   static const String _apiUrl = 'https://api.mangacopy.com/api/v3';
   static const _defaultKey = 'xxymanga.zzl.key';
+
+  /// 网页版章节列表 (`/comicdetail/<id>/chapters`) 的 AES 密钥，
+  /// 对应详情页里的 `var ccz = '...'`（热辣页面里的 `disposable`）。
+  static const _chapterListKey = '0p0zzpvv.nmn.oop';
+
+  /// 拷贝自家 App API (api.mangacopy.com) 风控很严，详情/章节接口常被判为
+  /// 「破解版」(code 210) 并临时封 IP；热辣漫画 (manga2026) 与拷贝同一后端、
+  /// 同一套漫画 id，详情和章节内容借用它的 App 接口。
+  static const String _mirrorBaseUrl = 'https://www.manga2026.com';
+  static const String _appApiUrl = '$_mirrorBaseUrl/api/v3';
+
+  final CopyAppSigner _signer = CopyAppSigner();
 
   static final _chapterKeyPattern = RegExp(r"var cc(?:y|t) = '(.*?)'");
   static final _chapterContentKeyPattern =
@@ -68,7 +81,8 @@ class CopyManga extends MangaSource {
   Map<String, String>? get defaultHeaders => {
         'Referer': _baseUrl,
         'User-Agent': _userAgent,
-        'Accept-Encoding': 'gzip, deflate, br',
+        // Dart/Dio 不支持 Brotli 解压，带 br 会拿到乱码导致解析失败
+        'Accept-Encoding': 'gzip, deflate',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       };
 
@@ -215,33 +229,12 @@ class CopyManga extends MangaSource {
     }).toList();
   }
 
-  /// 海外 App API 统一请求头：无需签名，关键是 `version` + `platform`。
-  static const Map<String, String> _apiHeaders = {
-    'User-Agent': 'COPY/3.0.0',
-    'Accept': 'application/json',
-    'version': '2025.08.15',
-    'platform': '1',
-    'webp': '1',
-    'region': '1',
-  };
-
-  static const int _chapterPageSize = 100;
-
-  /// 每部漫画的章节分组 path_word（由 comic2 接口的 `groups` 决定）。
-  /// 按 mangaId 存储，避免源单例在并发打开多部漫画时互相覆盖。
-  final Map<String, String> _groupByManga = {};
-
-  /// 每部漫画所选分组的章节总数（comic2 `groups.<g>.count`）。
-  /// 已知总数时章节列表按「从最后一页往前」请求并逐页倒序，
-  /// 使拼接后的整体顺序为最新章节在前（与其它源一致）。
-  final Map<String, int> _groupCountByManga = {};
-
   @override
   FetchConfig prepareMangaInfoFetch(String mangaId) {
     return FetchConfig(
-      url: '$_apiUrl/comic2/$mangaId',
-      headers: _apiHeaders,
-      queryParameters: const {'platform': '1'},
+      url: '$_appApiUrl/comic2/$mangaId',
+      headers: _signer.buildHeaders(),
+      queryParameters: const {'platform': '3', 'in_mainland': 'true'},
     );
   }
 
@@ -253,19 +246,6 @@ class CopyManga extends MangaSource {
     }
     final results = data['results'] as Map<String, dynamic>? ?? const {};
     final comic = results['comic'] as Map<String, dynamic>? ?? const {};
-
-    final groups = results['groups'];
-    if (groups is Map && groups.isNotEmpty) {
-      final group = (groups['default'] ?? groups.values.first);
-      final pathWord = group is Map ? group['path_word'] as String? : null;
-      _groupByManga[mangaId] = pathWord ?? 'default';
-      final count = group is Map ? (group['count'] as num?)?.toInt() : null;
-      if (count != null && count > 0) {
-        _groupCountByManga[mangaId] = count;
-      } else {
-        _groupCountByManga.remove(mangaId);
-      }
-    }
 
     List<String> names(dynamic list) => (list as List? ?? const [])
         .map((e) => (e is Map ? e['name'] : null)?.toString() ?? '')
@@ -306,24 +286,14 @@ class CopyManga extends MangaSource {
 
   @override
   FetchConfig? prepareChapterListFetch(String mangaId, int page) {
-    final group = _groupByManga[mangaId] ?? 'default';
-    final count = _groupCountByManga[mangaId];
-    var offset = (page - 1) * _chapterPageSize;
-    var limit = _chapterPageSize;
-    if (count != null) {
-      // 倒序分页：第 1 页取最后 100 章，依次往前。
-      final end = count - (page - 1) * _chapterPageSize;
-      final start = end - _chapterPageSize < 0 ? 0 : end - _chapterPageSize;
-      offset = start;
-      limit = end - start < 1 ? 1 : end - start;
-    }
+    // 拷贝自家的 App 分组接口和网页接口目前都只返回空章节列表，
+    // 改用 manga2026 的网页接口（一次返回全部分组）。
     return FetchConfig(
-      url: '$_apiUrl/comic/$mangaId/group/$group/chapters',
-      headers: _apiHeaders,
-      queryParameters: {
-        'limit': '$limit',
-        'offset': '$offset',
-        'platform': '1',
+      url: '$_mirrorBaseUrl/comicdetail/$mangaId/chapters',
+      headers: {
+        'User-Agent': _userAgent,
+        'Referer': '$_mirrorBaseUrl/comic/$mangaId',
+        'Cookie': 'age=18; webp=1',
       },
     );
   }
@@ -334,53 +304,41 @@ class CopyManga extends MangaSource {
     if (data['code'] != 200) {
       throw Exception('CopyManga chapter list API failed: ${data['message']}');
     }
-    final results = data['results'] as Map<String, dynamic>? ?? const {};
-    final list = results['list'] as List? ?? const [];
 
-    final chapters = list.map((raw) {
-      final ch = raw as Map<String, dynamic>;
-      final pathWord = ch['comic_path_word'] as String? ?? mangaId;
-      final uuid = ch['uuid'] as String;
-      return ChapterItem(
-        id: uuid,
-        mangaId: pathWord,
-        title: ch['name'] as String? ?? '',
-        href: '$_baseUrl/comic/$pathWord/chapter/$uuid',
-      );
-    }).toList();
-
-    final total = (results['total'] as num?)?.toInt() ?? chapters.length;
-    final limit = (results['limit'] as num?)?.toInt() ?? _chapterPageSize;
-    final offset = (results['offset'] as num?)?.toInt() ?? 0;
-
-    final count = _groupCountByManga[mangaId];
-    if (count != null) {
-      // 倒序分页模式：本页倒序，offset 已到 0 即为最后一页。
-      final canLoadMore = chapters.isNotEmpty && offset > 0;
-      final page = ((count - offset - limit) / _chapterPageSize).round() + 1;
-      return ChapterListResult(
-        chapters: chapters.reversed.toList(),
-        canLoadMore: canLoadMore,
-        nextPage: canLoadMore ? page + 1 : null,
-      );
+    final decrypted = aesDecrypt(data['results'] as String, _chapterListKey);
+    final chapterData = _parseJson(decrypted);
+    if (chapterData is! Map<String, dynamic>) {
+      throw Exception('CopyManga chapter list decrypt failed');
     }
 
-    final canLoadMore = chapters.isNotEmpty && offset + limit < total;
+    final build = chapterData['build'] as Map<String, dynamic>?;
+    final pathWord = build?['path_word'] as String? ?? mangaId;
+    final groups = chapterData['groups'] as Map<String, dynamic>? ?? {};
 
-    return ChapterListResult(
-      chapters: chapters,
-      canLoadMore: canLoadMore,
-      nextPage: canLoadMore ? (offset ~/ limit) + 2 : null,
-    );
+    final chapters = <ChapterItem>[];
+    for (final group in groups.values) {
+      for (final ch in (group as Map<String, dynamic>)['chapters'] as List? ??
+          const []) {
+        final id = ch['id'] as String;
+        chapters.add(ChapterItem(
+          id: id,
+          mangaId: pathWord,
+          title: ch['name'] as String? ?? '',
+          href: '$_baseUrl/comic/$pathWord/chapter/$id',
+        ));
+      }
+    }
+
+    return ChapterListResult(chapters: chapters.reversed.toList());
   }
 
   @override
   FetchConfig prepareChapterFetch(String mangaId, String chapterId, int page,
       {dynamic extra}) {
     return FetchConfig(
-      url: '$_apiUrl/comic/$mangaId/chapter2/$chapterId',
-      headers: _apiHeaders,
-      queryParameters: const {'platform': '1'},
+      url: '$_appApiUrl/comic/$mangaId/chapter/$chapterId',
+      headers: _signer.buildHeaders(),
+      queryParameters: const {'in_mainland': 'true', 'request_id': ''},
     );
   }
 
