@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart';
 
@@ -13,7 +14,7 @@ class Wu55Comic extends MangaSource {
   static const String _domainDiscoveryUrl =
       'https://bitbucket.org/h365g/55comic/raw/main/README.md';
 
-  String _baseUrl = 'https://www.wu55comic.store';
+  String _baseUrl = 'https://www.wu55comic.website';
 
   @override
   String get id => sourceId;
@@ -39,12 +40,41 @@ class Wu55Comic extends MangaSource {
   @override
   bool get needsProxy => false;
 
+  /// 全站在 Cloudflare 交互式质询 (Turnstile) 之后，纯 HTTP 客户端
+  /// （包括 Chrome TLS 指纹的 curl-impersonate）一律 403。
+  /// 原生端需用户在 WebView 里过一次验证，之后请求从同一 WebView 发出，
+  /// 以复用 cf_clearance 绑定的 TLS 指纹 / UA。
+  @override
+  bool get needsCloudflare => true;
+
+  @override
+  bool get usesWebViewFetch => true;
+
+  @override
+  String? get cloudflareUrl => '$_baseUrl/';
+
+  /// Cloudflare 会拒绝旧版浏览器（WebView 默认的 Safari 17 UA 会提示
+  /// "Not allowed to use the browser: Safari (17.x)"）。UA 需与 WebView
+  /// 内核一致：Apple 平台是 WebKit → Safari，Android 是 Chromium → Chrome。
+  static const String _safariUa =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 '
+      '(KHTML, like Gecko) Version/26.1 Safari/605.1.15';
+  static const String _chromeUa =
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36';
+
+  @override
+  String? get userAgent => defaultTargetPlatform == TargetPlatform.android
+      ? _chromeUa
+      : _safariUa;
+
   @override
   int get firstPage => 1;
 
   @override
   Map<String, String>? get defaultHeaders => {
         'Referer': '$_baseUrl/',
+        'User-Agent': userAgent!,
         'Accept':
             'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.8',
@@ -114,14 +144,13 @@ class Wu55Comic extends MangaSource {
   /// Returns true if domain was changed.
   bool parseDomainDiscovery(dynamic response) {
     final text = response as String;
-    // Look for URL pattern in README content
-    final urlPattern = RegExp(r'https?://[^\s<>"]+wu55[^\s<>"]*');
+    // README 里的新域名可能不带协议（如 "www.wu55comic.website"）。
+    final urlPattern = RegExp(r'(?:https?://)?(?:[\w-]+\.)*wu55[\w-]*(?:\.[\w-]+)+');
     final match = urlPattern.firstMatch(text);
     if (match != null) {
-      final newUrl = match.group(0)!.trimRight();
-      // Remove trailing punctuation
-      final cleaned = newUrl.replaceAll(RegExp(r'[.,;:!?\)]+$'), '');
-      if (cleaned != _baseUrl && cleaned.startsWith('http')) {
+      final host = match.group(0)!.replaceFirst(RegExp(r'^https?://'), '');
+      final cleaned = 'https://$host';
+      if (cleaned != _baseUrl) {
         _baseUrl = cleaned;
         return true;
       }

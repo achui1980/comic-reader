@@ -63,7 +63,8 @@ class _NativeWebViewFetcher implements WebViewFetcher {
       // A stale/evicted page context makes the in-page fetch() hang until it
       // aborts (AbortError) or the controller rejects. Rebuild the session
       // once and retry so transient WebView invalidation self-heals.
-      debugPrint('[WVFetch] $sourceId fetch failed ($e); rebuilding + retrying');
+      debugPrint('[WVFetch] $sourceId fetch failed ($e) '
+          '${await wv.describePage()}; rebuilding + retrying');
       wv.invalidate();
       await wv.ensureReady(cloudflareUrl, userAgent);
       return renderMode
@@ -220,7 +221,8 @@ class _SourceWebView {
 
     if (pastChallenge) {
       debugPrint(
-        '[WVFetch] $sourceId warm-up ready in ${navSw.elapsedMilliseconds}ms',
+        '[WVFetch] $sourceId warm-up ready in ${navSw.elapsedMilliseconds}ms'
+        ' ${await describePage()}',
       );
     } else if (domReady) {
       debugPrint(
@@ -237,6 +239,23 @@ class _SourceWebView {
 
     // Give Cloudflare's JS challenge a brief moment to settle after load.
     await Future<void>.delayed(const Duration(milliseconds: 800));
+  }
+
+  /// 当前页面的标题 / 实际地址 / UA，用于排查「预热成功但 fetch 失败」：
+  /// 例如落在了非 CF 标题的拦截页，或被重定向到了别的域名。
+  Future<String> describePage() async {
+    final controller = _controller;
+    if (controller == null) return '(no page)';
+    try {
+      final info = await controller.evaluateJavascript(
+        source: 'JSON.stringify({title: document.title, href: location.href, '
+            'ua: navigator.userAgent, body: (document.body ? '
+            'document.body.innerText : "").slice(0, 160)})',
+      );
+      return 'page=$info';
+    } catch (e) {
+      return '(describePage failed: $e)';
+    }
   }
 
   /// Cloudflare interstitial page titles across languages/variants. When the
@@ -295,6 +314,25 @@ class _SourceWebView {
       throw StateError('WebView for $sourceId not ready');
     }
 
+    final navigated = _navigatedUrl;
+    if (navigated != null) {
+      try {
+        final origin = await controller.evaluateJavascript(
+          source: 'location.origin',
+        );
+        if (origin is String) {
+          final rewritten = rewriteToPageOrigin(url, navigated, origin);
+          if (rewritten != url) {
+            debugPrint('[WVFetch] $sourceId 页面已跳转到 $origin，'
+                '请求改写为 $rewritten');
+            url = rewritten;
+          }
+        }
+      } catch (e) {
+        _lastBridgeError = e;
+      }
+    }
+
     // JS runs fetch() in the page origin. For binary we read an ArrayBuffer and
     // base64-encode it; for text we read response.text(). Returns a plain
     // object so callAsyncJavaScript can serialize it.
@@ -317,12 +355,20 @@ class _SourceWebView {
       const controller = new AbortController();
       const ms = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 30000;
       const timer = setTimeout(() => controller.abort(), ms);
+      // 带凭据的跨域请求不接受 `Access-Control-Allow-Origin: *`（图片 CDN
+      // 常见），WebKit 会直接报 "Load failed"。只有同源请求才带 cookie。
+      let credentials = 'include';
+      try {
+        if (new URL(url, location.href).origin !== location.origin) {
+          credentials = 'omit';
+        }
+      } catch (_) {}
       try {
         const resp = await fetch(url, {
           method: method,
           headers: safeHeaders,
           body: (method === 'GET' || method === 'HEAD') ? undefined : (body || undefined),
-          credentials: 'include',
+          credentials: credentials,
           redirect: 'follow',
           signal: controller.signal,
         });
@@ -499,3 +545,22 @@ class _SourceWebView {
 }
 
 WebViewFetcher createWebViewFetcher() => _NativeWebViewFetcher();
+
+/// 站点把 [cloudflareUrl] 重定向到了另一个域名（如 wu55 的
+/// `.website` → `.world`）时，页面运行在新域名下；再从页面内 `fetch()`
+/// 旧域名就是跨域请求，WebKit 直接报 `TypeError: Load failed`。
+/// 因此发往 [cloudflareUrl] 同一主机的请求要改写到页面实际的 [pageOrigin]；
+/// 其他主机（如图片 CDN）原样返回。
+@visibleForTesting
+String rewriteToPageOrigin(String url, String cloudflareUrl, String pageOrigin) {
+  final target = Uri.tryParse(url);
+  final cf = Uri.tryParse(cloudflareUrl);
+  final page = Uri.tryParse(pageOrigin);
+  if (target == null || cf == null || page == null || page.host.isEmpty) {
+    return url;
+  }
+  if (target.host != cf.host || target.host == page.host) return url;
+  return target
+      .replace(scheme: page.scheme, host: page.host, port: page.hasPort ? page.port : null)
+      .toString();
+}
