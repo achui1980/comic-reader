@@ -39,6 +39,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # 锁定版本：3.50+ 要求 Gradle >= 9.3.1，且 macOS 默认启用 SPM
+          # (flutter_onnxruntime 的 SPM 依赖下载会失败)。升级需单独适配。
+          flutter-version: 3.41.6
 
       - name: Get version
         id: version
@@ -127,6 +130,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # 锁定版本：3.50+ 要求 Gradle >= 9.3.1，且 macOS 默认启用 SPM
+          # (flutter_onnxruntime 的 SPM 依赖下载会失败)。升级需单独适配。
+          flutter-version: 3.41.6
 
       - name: Get version
         id: version
@@ -177,6 +183,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # 锁定版本：3.50+ 要求 Gradle >= 9.3.1，且 macOS 默认启用 SPM
+          # (flutter_onnxruntime 的 SPM 依赖下载会失败)。升级需单独适配。
+          flutter-version: 3.41.6
 
       - name: Get version
         id: version
