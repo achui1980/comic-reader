@@ -81,6 +81,11 @@ class PicaComic extends MangaSource {
   String? get autoLoginPassword => defaultPassword;
 
   @override
+  void invalidateSession() {
+    _authToken = '';
+  }
+
+  @override
   void syncExtraData(Map<String, dynamic> data) {
     super.syncExtraData(data);
     final token = data['token'] as String?;

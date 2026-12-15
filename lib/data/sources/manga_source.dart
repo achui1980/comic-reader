@@ -162,6 +162,10 @@ abstract class MangaSource {
   String? get autoLoginEmail => null;
   String? get autoLoginPassword => null;
 
+  /// 丢弃当前登录态（例如服务端返回 401 说明 token 已失效），
+  /// 之后 [isAuthenticated] 应为 false，以便重新自动登录。
+  void invalidateSession() {}
+
   /// Optional description shown above the email/password fields in the
   /// generic login dialog (see lib/presentation/common/login_dialog.dart).
   String? get loginDescription => null;

@@ -1,4 +1,5 @@
 import 'package:get_it/get_it.dart';
+import 'package:comic_reader/presentation/common/login_dialog.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
@@ -217,6 +218,7 @@ void configureDependencies() {
       httpClient: getIt<HttpClient>(),
       sourceRegistry: getIt<SourceRegistry>(),
       chapterCache: getIt<ChapterCacheService>(),
+      reauthenticate: reloginAfterUnauthorized,
     ),
   );
 

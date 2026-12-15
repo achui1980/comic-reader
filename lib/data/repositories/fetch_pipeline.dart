@@ -14,7 +14,11 @@ import 'package:comic_reader/domain/entities/entities.dart';
 class FetchPipeline {
   final HttpClient _httpClient;
 
-  FetchPipeline(this._httpClient);
+  /// 支持自动登录的源遇到 401 时调用，返回是否重新登录成功。
+  final Future<bool> Function(MangaSource source)? _reauthenticate;
+
+  FetchPipeline(this._httpClient, {Future<bool> Function(MangaSource)? reauthenticate})
+      : _reauthenticate = reauthenticate;
 
   /// Merge source auth headers (cookies from CF bypass) into config
   /// and inject source metadata into extras for interceptors.
@@ -81,7 +85,31 @@ class FetchPipeline {
 
   /// Execute a request with domain fallback for JMComic and domain discovery for Wu55Comic.
   /// If request fails with a network/timeout error, switches to next domain and retries.
+  ///
+  /// 支持自动登录的源（如哔咔）返回 401 时，说明本地缓存的 token 已过期：
+  /// 重新登录后用新 token 重建请求并重试一次。
   Future<Response> executeWithFallback(
+    FetchConfig config,
+    MangaSource source,
+    FetchConfig Function() rebuildConfig,
+  ) async {
+    final reauthenticate = _reauthenticate;
+    if (reauthenticate == null || !source.supportsAutoLogin) {
+      return _executeWithFallback(config, source, rebuildConfig);
+    }
+    try {
+      return await _executeWithFallback(config, source, rebuildConfig);
+    } on DioException catch (e) {
+      if (e.response?.statusCode != 401) rethrow;
+      debugPrint('[auth] ${source.id} 返回 401，尝试重新登录后重试');
+      if (!await reauthenticate(source)) rethrow;
+      return _executeWithFallback(
+        mergeHeaders(rebuildConfig(), source), source, rebuildConfig,
+      );
+    }
+  }
+
+  Future<Response> _executeWithFallback(
     FetchConfig config,
     MangaSource source,
     FetchConfig Function() rebuildConfig,

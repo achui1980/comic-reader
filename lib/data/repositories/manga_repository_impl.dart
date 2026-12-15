@@ -12,6 +12,7 @@ import 'package:comic_reader/data/hongguo/hongguo_page_loader.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
 import 'chapter_image_pipeline.dart';
+import 'package:comic_reader/data/sources/manga_source.dart';
 import 'fetch_pipeline.dart';
 import 'hitomi_enrichment.dart';
 import 'wu55_chapter_decryptor.dart';
@@ -21,7 +22,9 @@ class MangaRepositoryImpl implements MangaRepository {
   final HttpClient _httpClient;
   final SourceRegistry _sourceRegistry;
   final ChapterCacheService? _chapterCache;
-  late final FetchPipeline _pipeline = FetchPipeline(_httpClient);
+  late final FetchPipeline _pipeline =
+      FetchPipeline(_httpClient, reauthenticate: _reauthenticate);
+  final Future<bool> Function(MangaSource source)? _reauthenticate;
   late final Wu55ChapterDecryptor _wu55Decryptor = Wu55ChapterDecryptor(_httpClient, _pipeline);
   late final HanabiChapterDecryptor _hanabiDecryptor = HanabiChapterDecryptor(
     _httpClient,
@@ -40,9 +43,11 @@ class MangaRepositoryImpl implements MangaRepository {
     required HttpClient httpClient,
     required SourceRegistry sourceRegistry,
     ChapterCacheService? chapterCache,
+    Future<bool> Function(MangaSource source)? reauthenticate,
   })  : _httpClient = httpClient,
         _sourceRegistry = sourceRegistry,
-        _chapterCache = chapterCache;
+        _chapterCache = chapterCache,
+        _reauthenticate = reauthenticate;
 
   @override
   Future<List<MangaSummary>> getDiscovery(String sourceId, int page, Map<String, String> filters) async {

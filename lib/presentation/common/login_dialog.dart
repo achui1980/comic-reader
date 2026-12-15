@@ -44,6 +44,21 @@ Future<bool> tryAutoLogin(MangaSource source) async {
   }
 }
 
+/// 登录态失效（如 401）时调用：丢弃旧 token 并用内置账号重新登录。
+/// 同一源并发的多个 401 共用同一次登录。
+Future<bool> reloginAfterUnauthorized(MangaSource source) {
+  return _pendingRelogins[source.id] ??= () async {
+    try {
+      source.invalidateSession();
+      return await tryAutoLogin(source);
+    } finally {
+      _pendingRelogins.remove(source.id);
+    }
+  }();
+}
+
+final Map<String, Future<bool>> _pendingRelogins = {};
+
 /// Attempts to refresh [source]'s session if it reports
 /// [MangaSource.needsSessionRefresh]. Returns true if no refresh was needed
 /// or the refresh succeeded; false if a refresh was needed but failed.
