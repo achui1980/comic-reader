@@ -97,6 +97,12 @@ class Manga51 extends MangaSource {
   @override
   bool get needsProxy => false;
 
+  // 2026-12：m.51manga.com / www.51manga.com 在 TLS 握手阶段即被重置
+  // (Connection reset by peer)，浏览器也已无法访问，暂无可用新域名。
+  // 保留代码以便站点恢复或找到新域名后重新启用。
+  @override
+  bool get disabled => true;
+
   /// WEBVIEW ONLY. Nothing on this source's normal request path reads this.
   ///
   /// `FetchPipeline.mergeHeaders` (`fetch_pipeline.dart`) builds every Dio

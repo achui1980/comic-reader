@@ -136,7 +136,7 @@ void main() {
       expect(source.isAdult, isTrue);
       expect(source.needsProxy, isFalse);
       expect(source.needsCloudflare, isFalse);
-      expect(source.disabled, isFalse);
+      expect(source.disabled, isTrue, reason: '站点已无法访问，暂时停用');
       expect(source.firstPage, 1,
           reason: 'prepareSearchFetch treats page <= 1 as the bare, '
               'page-segment-less URL, which is only correct while the first '
