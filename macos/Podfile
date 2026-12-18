@@ -26,8 +26,18 @@ require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelpe
 
 flutter_macos_podfile_setup
 
+ort_pods_dir = File.expand_path('../native_libs/onnxruntime_pods', __dir__)
+ort_prefetch_script = File.expand_path('../tools/prefetch_onnxruntime_pods.sh', __dir__)
+if !File.exist?(File.join(ort_pods_dir, 'onnxruntime-c', 'onnxruntime-c.podspec.json')) && File.exist?(ort_prefetch_script)
+  Pod::UI.puts 'Preparing local onnxruntime pods...'
+  system('bash', ort_prefetch_script) || raise('Failed to prepare local onnxruntime pods')
+end
+
 target 'Runner' do
   use_frameworks! :linkage => :static
+
+  pod 'onnxruntime-c', :path => '../native_libs/onnxruntime_pods/onnxruntime-c'
+  pod 'onnxruntime-objc', :path => '../native_libs/onnxruntime_pods/onnxruntime-objc'
 
   flutter_install_all_macos_pods File.dirname(File.realpath(__FILE__))
   target 'RunnerTests' do

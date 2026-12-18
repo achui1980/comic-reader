@@ -42,6 +42,8 @@ DEPENDENCIES:
   - flutter_secure_storage_macos (from `Flutter/ephemeral/.symlinks/plugins/flutter_secure_storage_macos/macos`)
   - FlutterMacOS (from `Flutter/ephemeral`)
   - gal (from `Flutter/ephemeral/.symlinks/plugins/gal/darwin`)
+  - onnxruntime-c (from `../native_libs/onnxruntime_pods/onnxruntime-c`)
+  - onnxruntime-objc (from `../native_libs/onnxruntime_pods/onnxruntime-objc`)
   - package_info_plus (from `Flutter/ephemeral/.symlinks/plugins/package_info_plus/macos`)
   - share_plus (from `Flutter/ephemeral/.symlinks/plugins/share_plus/macos`)
   - sqflite_darwin (from `Flutter/ephemeral/.symlinks/plugins/sqflite_darwin/darwin`)
@@ -51,8 +53,6 @@ DEPENDENCIES:
 
 SPEC REPOS:
   trunk:
-    - onnxruntime-c
-    - onnxruntime-objc
     - OrderedSet
 
 EXTERNAL SOURCES:
@@ -70,6 +70,10 @@ EXTERNAL SOURCES:
     :path: Flutter/ephemeral
   gal:
     :path: Flutter/ephemeral/.symlinks/plugins/gal/darwin
+  onnxruntime-c:
+    :path: "../native_libs/onnxruntime_pods/onnxruntime-c"
+  onnxruntime-objc:
+    :path: "../native_libs/onnxruntime_pods/onnxruntime-objc"
   package_info_plus:
     :path: Flutter/ephemeral/.symlinks/plugins/package_info_plus/macos
   share_plus:
@@ -91,8 +95,8 @@ SPEC CHECKSUMS:
   flutter_secure_storage_macos: 7f45e30f838cf2659862a4e4e3ee1c347c2b3b54
   FlutterMacOS: d0db08ddef1a9af05a5ec4b724367152bb0500b1
   gal: baecd024ebfd13c441269ca7404792a7152fde89
-  onnxruntime-c: 3174c63a963d9abbc2bf9627e3d622819c0ed5f7
-  onnxruntime-objc: 1254d12f8160e562e7693ff17f5aa3dd17dc409e
+  onnxruntime-c: a5f8bd07575c7396a66af16bc2dd4479d932ec78
+  onnxruntime-objc: 339c53b9e6b2df679dbd0e76f5f7265f1eabb1d6
   OrderedSet: e539b66b644ff081c73a262d24ad552a69be3a94
   package_info_plus: f0052d280d17aa382b932f399edf32507174e870
   share_plus: 510bf0af1a42cd602274b4629920c9649c52f4cc
@@ -101,6 +105,6 @@ SPEC CHECKSUMS:
   wakelock_plus: 917609be14d812ddd9e9528876538b2263aaa03b
   wasm_run_flutter: dac33adc4f8930941cfaa95a30565e13665a2aaa
 
-PODFILE CHECKSUM: 429f567d9ab401e946f77b31dd025355fafef34e
+PODFILE CHECKSUM: 07474cd0ce269bf1451131d254686651d488e1d3
 
 COCOAPODS: 1.16.2

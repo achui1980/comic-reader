@@ -62,6 +62,11 @@ jobs:
         # 所以构建前必须先把预编译库放进 native_libs/。
         run: bash tools/prefetch_wasm_run.sh macos
 
+      - name: Prefetch onnxruntime local pods
+        # 上游 download.onnxruntime.ai 证书失效且返回 404 (microsoft/onnxruntime#34408)，
+        # 构建前预组装本地 onnxruntime-c / onnxruntime-objc Pod。
+        run: bash tools/prefetch_onnxruntime_pods.sh
+
       - name: Build macOS
         run: flutter build macos --release --build-name=${{ steps.version.outputs.version }}
 
@@ -243,6 +248,8 @@ jobs:
 
       - name: Get version
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # 优先级: 手动输入的版本号 > push 的 tag 名 > pubspec.yaml
           if [ -n "${{ github.event.inputs.version }}" ]; then
@@ -253,23 +260,28 @@ jobs:
           else
             VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
           fi
-          # 防止 tag 覆盖: 若目标 tag 已存在(手动触发常见,因 pubspec 版本长期不变),
+          ARTIFACT_VERSION="$VERSION"
+          # 防止 Release 覆盖: 若目标 tag 已存在已发布的 GitHub Release(手动触发常见,因 pubspec 版本未改),
           # 自动追加 build 号(本次 run number),保证每次都是新的唯一 tag/release,历史不被顶掉。
-          if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
-            echo "tag v${VERSION} already exists, appending build number to avoid overwriting"
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "release v${VERSION} already exists, appending build number to avoid overwriting"
             VERSION="${VERSION}-build.${{ github.run_number }}"
           fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "Resolved version: $VERSION"
+          echo "artifact_version=$ARTIFACT_VERSION" >> $GITHUB_OUTPUT
+          echo "Resolved version: $VERSION (artifact version: $ARTIFACT_VERSION)"
 
       - name: Get previous build tag
         id: prevtag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # 找上一个 build tag 作为 changelog 起点。
-          # 用 -build.N 后缀筛选，是因为每次 release 实际创建的 tag 都带这个后缀
-          # （见上一步注释：语义 tag 已存在时会自动追加 build 号）。
-          # grep -v 排除本次即将创建的 tag，防御 run_number 重复等极端情况。
-          PREV_TAG=$(git tag --sort=-creatordate --merged HEAD | grep -E '\-build\.[0-9]+$' | grep -v "^v${{ steps.version.outputs.version }}$" | head -1 || true)
+          # 优先找上一个实际发布成功的 GitHub Release tag 作为 changelog 起点
+          # （避免把因部分平台构建失败而未生成 Release 的孤立 tag 当成上一次发版起点）。
+          PREV_TAG=$(gh release list --exclude-drafts --limit 20 --json tagName --jq '.[].tagName' | grep -v "^v${{ steps.version.outputs.version }}$" | head -1 || true)
+          if [ -z "$PREV_TAG" ]; then
+            PREV_TAG=$(git tag --sort=-creatordate --merged HEAD | grep -E '\-build\.[0-9]+$' | grep -v "^v${{ steps.version.outputs.version }}$" | head -1 || true)
+          fi
           echo "prev_tag=$PREV_TAG" >> $GITHUB_OUTPUT
           echo "Previous build tag: ${PREV_TAG:-<none, using full history>}"
 
@@ -311,10 +323,10 @@ jobs:
 
             | 平台 | 文件 | 说明 |
             |------|------|------|
-            | macOS | `ComicReader-${{ steps.version.outputs.version }}-macOS.dmg` | 要求 macOS 11.0+，仅支持 Apple Silicon (M系列芯片) |
-            | Windows | `ComicReader-${{ steps.version.outputs.version }}-Windows.zip` | 解压即用 |
-            | Android | `ComicReader-${{ steps.version.outputs.version }}-Android-arm64-v8a.apk` | 绝大多数 2018 年后的手机选这个 |
-            | Android | `ComicReader-${{ steps.version.outputs.version }}-Android-armeabi-v7a.apk` | 老款 32 位手机选这个 |
+            | macOS | `ComicReader-${{ steps.version.outputs.artifact_version }}-macOS.dmg` | 要求 macOS 11.0+，仅支持 Apple Silicon (M系列芯片) |
+            | Windows | `ComicReader-${{ steps.version.outputs.artifact_version }}-Windows.zip` | 解压即用 |
+            | Android | `ComicReader-${{ steps.version.outputs.artifact_version }}-Android-arm64-v8a.apk` | 绝大多数 2018 年后的手机选这个 |
+            | Android | `ComicReader-${{ steps.version.outputs.artifact_version }}-Android-armeabi-v7a.apk` | 老款 32 位手机选这个 |
 
             > Android 不确定选哪个？大多数现代手机都是 arm64-v8a，直接下这个即可。
 
