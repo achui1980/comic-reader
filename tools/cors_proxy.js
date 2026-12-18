@@ -296,8 +296,10 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  // Make request with redirect following
-  function doRequest(targetUrl, headers, maxRedirects) {
+  // Make request with redirect following. The incoming client body is buffered
+  // once up front so 301/302/307/308 redirects on POST/PUT can replay it on the
+  // redirected upstream request instead of sending an already-drained `req`.
+  function doRequest(targetUrl, headers, maxRedirects, method, bodyBuf) {
     if (maxRedirects <= 0) {
       res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
       res.end('Too many redirects');
@@ -310,7 +312,7 @@ const server = http.createServer((req, res) => {
 
     // Route matching hosts through curl-impersonate (opt-in, per-host).
     if (shouldImpersonate(parsed.hostname)) {
-      doImpersonatedRequest(targetUrl, headers, res, req);
+      doImpersonatedRequest(targetUrl, headers, res, method, bodyBuf);
       return;
     }
 
@@ -325,7 +327,7 @@ const server = http.createServer((req, res) => {
         hostname: parsed.hostname,
         port: parsed.port,
         path: parsed.path,
-        method: req.method,
+        method: method,
         headers: headers,
         agent: effectiveAgent,
         timeout: 30000, // 30s timeout for upstream connection
@@ -333,14 +335,20 @@ const server = http.createServer((req, res) => {
       (proxyRes) => {
         // Follow redirects server-side (301, 302, 303, 307, 308)
         if ([301, 302, 303, 307, 308].includes(proxyRes.statusCode) && proxyRes.headers.location) {
-          let redirectUrl = proxyRes.headers.location;
-          // Handle relative redirects
-          if (redirectUrl.startsWith('/')) {
-            redirectUrl = `${parsed.protocol}//${parsed.host}${redirectUrl}`;
-          }
+          const redirectUrl = new URL(proxyRes.headers.location, targetUrl).toString();
           // Consume the response body to free the socket
           proxyRes.resume();
-          doRequest(redirectUrl, headers, maxRedirects - 1);
+
+          let nextMethod = method;
+          let nextBody = bodyBuf;
+          if (proxyRes.statusCode === 303 && method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'HEAD') {
+            nextMethod = 'GET';
+            nextBody = Buffer.alloc(0);
+            delete headers['content-length'];
+            delete headers['content-type'];
+          }
+
+          doRequest(redirectUrl, headers, maxRedirects - 1, nextMethod, nextBody);
           return;
         }
 
@@ -432,13 +440,17 @@ const server = http.createServer((req, res) => {
       }
     });
 
-    req.pipe(proxyReq);
+    if (bodyBuf && bodyBuf.length > 0) {
+      proxyReq.end(bodyBuf);
+    } else {
+      proxyReq.end();
+    }
   }
 
   // Perform the request via curl-impersonate to spoof a real browser TLS/JA3
   // fingerprint (needed for Cloudflare-fingerprint-protected hosts).
   // `headers` is already the final header set (X-Proxy-* already restored).
-  function doImpersonatedRequest(targetUrl, headers, res, req) {
+  function doImpersonatedRequest(targetUrl, headers, res, methodHint, bodyBuf) {
     const args = ['-s', '--compressed', '-L', '--max-redirs', '5', '-i'];
 
     // Only append headers curl-impersonate does not manage itself. Notably we
@@ -451,7 +463,7 @@ const server = http.createServer((req, res) => {
       args.push('-H', `${key}: ${value}`);
     }
 
-    const method = (req.method || 'GET').toUpperCase();
+    const method = (methodHint || 'GET').toUpperCase();
     const sendsBody = method !== 'GET' && method !== 'HEAD';
     if (method === 'HEAD') {
       args.push('-I');
@@ -459,8 +471,8 @@ const server = http.createServer((req, res) => {
       args.push('-X', method);
     }
     if (sendsBody) {
-      // Read request body from stdin.
-      args.push('--data-binary', '@-');
+      // Read request body from stdin and preserve POST across 301/302 redirects.
+      args.push('--post301', '--post302', '--data-binary', '@-');
     }
 
     args.push(targetUrl);
@@ -583,15 +595,36 @@ const server = http.createServer((req, res) => {
       }
     });
 
-    if (sendsBody) {
-      req.pipe(child.stdin);
+    if (sendsBody && bodyBuf && bodyBuf.length > 0) {
+      try { child.stdin.end(bodyBuf); } catch (_) {}
     } else {
       // No body to send; close stdin so curl doesn't wait.
       try { child.stdin.end(); } catch (_) {}
     }
   }
 
-  doRequest(targetUrl, headers, 5);
+  const reqChunks = [];
+  let reqAborted = false;
+  req.on('data', (chunk) => {
+    reqChunks.push(chunk);
+  });
+  req.on('error', (err) => {
+    reqAborted = true;
+    console.error('Client request error:', err.message);
+    if (!res.headersSent) {
+      res.writeHead(400, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+      res.end('Client request error: ' + err.message);
+    }
+  });
+  req.on('end', () => {
+    if (reqAborted) return;
+    const reqBody = Buffer.concat(reqChunks);
+    if (reqBody.length > 0) {
+      delete headers['transfer-encoding'];
+      headers['content-length'] = String(reqBody.length);
+    }
+    doRequest(targetUrl, headers, 5, req.method || 'GET', reqBody);
+  });
 });
 
 server.listen(PORT, () => {

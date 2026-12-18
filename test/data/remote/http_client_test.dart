@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
@@ -361,6 +363,125 @@ void main() {
     test('dio getter exposes the underlying Dio instance', () {
       final client = HttpClient(dio: mockDio);
       expect(client.dio, same(mockDio));
+    });
+  });
+
+  group('HttpClient.execute (POST redirect following)', () {
+    test('follows multi-hop 301/308 redirects on POST while preserving method and body',
+        () async {
+      final hop2Server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final hop1Server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await hop1Server.close(force: true);
+        await hop2Server.close(force: true);
+      });
+
+      String? receivedMethod;
+      String? receivedContentType;
+      String? receivedBody;
+
+      hop1Server.listen((req) async {
+        await req.drain<void>();
+        req.response.statusCode = HttpStatus.movedPermanently; // 301
+        req.response.headers.set(
+          HttpHeaders.locationHeader,
+          'http://127.0.0.1:${hop2Server.port}/step2',
+        );
+        await req.response.close();
+      });
+
+      hop2Server.listen((req) async {
+        if (req.uri.path == '/step2') {
+          await req.drain<void>();
+          req.response.statusCode = HttpStatus.permanentRedirect; // 308
+          req.response.headers.set(HttpHeaders.locationHeader, '/final');
+          await req.response.close();
+          return;
+        }
+        receivedMethod = req.method;
+        receivedContentType = req.headers.contentType?.mimeType;
+        receivedBody = await utf8.decoder.bind(req).join();
+        req.response.statusCode = HttpStatus.ok;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write('{"code":200}');
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      final response = await client.execute(FetchConfig(
+        url: 'http://127.0.0.1:${hop1Server.port}/api/cate/',
+        method: HttpMethod.post,
+        headers: {'Content-Type': 'application/json'},
+        body: '{"category":"comic"}',
+        responseType: ResponseType.plain,
+      ));
+
+      expect(response.statusCode, 200);
+      expect(response.data, '{"code":200}');
+      expect(receivedMethod, 'POST');
+      expect(receivedContentType, 'application/json');
+      expect(receivedBody, '{"category":"comic"}');
+    });
+
+    test('converts 303 See Other redirect on POST into GET without body', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      String? finalMethod;
+      String? finalBody;
+
+      server.listen((req) async {
+        if (req.uri.path == '/submit') {
+          await req.drain<void>();
+          req.response.statusCode = HttpStatus.seeOther; // 303
+          req.response.headers.set(HttpHeaders.locationHeader, '/done');
+          await req.response.close();
+          return;
+        }
+        finalMethod = req.method;
+        finalBody = await utf8.decoder.bind(req).join();
+        req.response.statusCode = HttpStatus.ok;
+        req.response.write('done-ok');
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      final response = await client.execute(FetchConfig(
+        url: 'http://127.0.0.1:${server.port}/submit',
+        method: HttpMethod.post,
+        headers: {'Content-Type': 'application/json'},
+        body: '{"submit":true}',
+        responseType: ResponseType.plain,
+      ));
+
+      expect(response.statusCode, 200);
+      expect(response.data, 'done-ok');
+      expect(finalMethod, 'GET');
+      expect(finalBody, isEmpty);
+    });
+
+    test('throws badResponse DioException when POST redirects exceed maxRedirects',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((req) async {
+        await req.drain<void>();
+        req.response.statusCode = HttpStatus.movedPermanently;
+        req.response.headers.set(HttpHeaders.locationHeader, '/loop');
+        await req.response.close();
+      });
+
+      final client = HttpClient();
+      await expectLater(
+        client.execute(FetchConfig(
+          url: 'http://127.0.0.1:${server.port}/loop',
+          method: HttpMethod.post,
+          body: '{"a":1}',
+        )),
+        throwsA(isA<DioException>()
+            .having((e) => e.type, 'type', DioExceptionType.badResponse)),
+      );
     });
   });
 }

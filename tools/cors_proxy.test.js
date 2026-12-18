@@ -142,3 +142,61 @@ test('complete upstream response with matching Content-Length is forwarded as-is
     upstream.close();
   }
 });
+
+test('POST request follows multi-hop 301 redirects while preserving body', async () => {
+  let receivedMethod = '';
+  let receivedBody = '';
+
+  const upstreamNew = http.createServer((req, res) => {
+    receivedMethod = req.method;
+    let body = '';
+    req.setEncoding('utf8');
+    // Fail fast if Content-Length was promised but body stream was already drained
+    req.socket.setTimeout(800, () => {
+      res.writeHead(408, { 'Content-Type': 'text/plain' });
+      res.end('Upstream timed out waiting for POST body');
+    });
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      receivedBody = body;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 200, echoed: body }));
+    });
+  });
+
+  await new Promise((resolve) => upstreamNew.listen(0, '127.0.0.1', resolve));
+  const newPort = upstreamNew.address().port;
+
+  const upstreamOld = http.createServer((req, res) => {
+    req.resume();
+    res.writeHead(301, {
+      Location: `http://127.0.0.1:${newPort}/api/cate/`,
+    });
+    res.end();
+  });
+
+  await new Promise((resolve) => upstreamOld.listen(0, '127.0.0.1', resolve));
+  const oldPort = upstreamOld.address().port;
+
+  const payload = JSON.stringify({ category: 'comic', page: { page: 1, pageSize: 36 } });
+
+  try {
+    const response = await request(
+      'POST',
+      `/http://127.0.0.1:${oldPort}/api/cate/`,
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(payload)),
+      },
+      payload,
+    );
+    assert.equal(response.statusCode, 200);
+    assert.equal(receivedMethod, 'POST');
+    assert.equal(receivedBody, payload);
+  } finally {
+    upstreamOld.close();
+    upstreamNew.close();
+  }
+});

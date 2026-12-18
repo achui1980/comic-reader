@@ -58,7 +58,7 @@
 | 好看漫画 | 国内免费漫画站（MCCMS） | - | [打开](https://www.haokantxt.com) |
 | Bazuo 漫画 | 聚合站，支持日/周/月/年榜 | - | [打开](https://manga.bazuo.link) |
 | 51漫画 | MCCMS 站，章节图 AES 加密 | - | [打开](https://www.51manga.com) |
-| 漫蛙漫画 | MANWA，韩漫/条漫为主 | - | [打开](https://manwari.cc) |
+| 漫蛙漫画 | MANWA，韩漫/条漫为主 | 科学上网 | [打开](https://www.manwacs.cc) |
 | 花火漫画 | 仅免费/普通章节 | **需自备账号**（弹窗内可跳转注册） | [打开](https://web.hanabimanga.com) |
 
 ### 阅读体验

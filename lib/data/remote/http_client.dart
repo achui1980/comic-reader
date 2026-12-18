@@ -22,12 +22,19 @@ class HttpClient {
     _dio.options.sendTimeout = const Duration(seconds: 15);
   }
 
+  static const int _maxPostRedirects = 5;
+  static const Set<int> _postRedirectStatuses = {301, 302, 307, 308};
+
   /// Execute a request based on FetchConfig
   Future<Response> execute(FetchConfig config) async {
     // Route through the WebView engine when the source requires it (e.g.
     // Cloudflare JA3-bound protection) and the platform supports it.
     if (_shouldUseWebView(config)) {
       return _executeViaWebView(config);
+    }
+
+    if (config.method == HttpMethod.post && config.body is! Stream) {
+      return _executePostFollowingRedirects(config);
     }
 
     final options = Options(
@@ -45,6 +52,67 @@ class HttpClient {
       queryParameters: config.queryParameters,
       options: options,
     );
+  }
+
+  /// `dart:io` HttpClient only auto-follows GET/HEAD (and 303 -> GET)
+  /// redirects; a 301/302/307/308 on POST is returned raw to Dio, which would
+  /// otherwise reject it via `validateStatus`. Follow up to [_maxPostRedirects]
+  /// hops while preserving the POST method and body so domain migrations (e.g.
+  /// JSON API sites issuing `301 Location: https://new-domain/api/...`) keep
+  /// working transparently.
+  Future<Response> _executePostFollowingRedirects(FetchConfig config) async {
+    var currentUrl = config.url;
+    var currentQueryParams = config.queryParameters;
+    var currentHeaders = config.headers != null
+        ? Map<String, dynamic>.from(config.headers!)
+        : null;
+
+    for (var hop = 0; hop <= _maxPostRedirects; hop++) {
+      final canRedirectMore = hop < _maxPostRedirects;
+      final options = Options(
+        method: 'POST',
+        headers: currentHeaders,
+        receiveTimeout: config.timeout,
+        sendTimeout: config.timeout,
+        extra: config.extra,
+        responseType: config.responseType,
+        validateStatus: canRedirectMore
+            ? (status) =>
+                status != null &&
+                ((status >= 200 && status < 300) ||
+                    _postRedirectStatuses.contains(status))
+            : null,
+      );
+
+      final response = await _dio.request(
+        currentUrl,
+        data: config.body,
+        queryParameters: currentQueryParams,
+        options: options,
+      );
+
+      final status = response.statusCode;
+      if (status == null || !_postRedirectStatuses.contains(status)) {
+        return response;
+      }
+
+      final location = response.headers.value('location');
+      if (location == null || location.isEmpty) {
+        throw DioException.badResponse(
+          statusCode: status,
+          requestOptions: response.requestOptions,
+          response: response,
+        );
+      }
+
+      final baseUrl = hop == 0 ? _resolveUrl(config) : currentUrl;
+      currentUrl = Uri.parse(baseUrl).resolve(location).toString();
+      currentQueryParams = null;
+      currentHeaders?.remove('Host');
+      currentHeaders?.remove('host');
+    }
+
+    throw StateError('Unreachable');
   }
 
   bool _shouldUseWebView(FetchConfig config) {

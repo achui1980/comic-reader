@@ -1,8 +1,8 @@
 // ignore_for_file: avoid_print
-// Live-network verification for the 漫蛙漫画 (manwaye.cc) source.
+// Live-network verification for the 漫蛙漫画 (www.manwacs.cc) source.
 //
 // This is a MANUAL script, not a unit test — it hits the real site. Run it with:
-//   dart run tools/manual_checks/verify_manwaye.dart
+//   HTTPS_PROXY="http://127.0.0.1:2222" dart run tools/manual_checks/verify_manwaye.dart
 //
 // It drives the real `Manwaye` class end to end: every request is built by the
 // source's own prepare*() method and every response is fed to its parse*()
@@ -18,7 +18,8 @@ import 'package:comic_reader/data/sources/manwaye.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
 final HttpClient _client = HttpClient()
-  ..connectionTimeout = const Duration(seconds: 30);
+  ..connectionTimeout = const Duration(seconds: 30)
+  ..badCertificateCallback = (_, __, ___) => true;
 
 int _failures = 0;
 
@@ -269,7 +270,7 @@ Future<void> main() async {
     // -- 7. web url ----------------------------------------------------------
     print('\n[7] reader web url');
     final webUrl = source.getChapterWebUrl(mangaId, chapterId);
-    _check('built', webUrl == 'https://manwaye.cc/comic/$mangaId/$chapterId',
+    _check('built', webUrl == 'https://www.manwacs.cc/comic/$mangaId/$chapterId',
         webUrl ?? '-');
   } finally {
     _client.close(force: true);
