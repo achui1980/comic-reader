@@ -15,7 +15,12 @@ class MockFavoritesStore extends Mock implements FavoritesStore {}
 
 class MockReadingHistoryStore extends Mock implements ReadingHistoryStore {}
 
+class FakeMangaSummary extends Fake implements MangaSummary {}
+
 void main() {
+  setUpAll(() {
+    registerFallbackValue(FakeMangaSummary());
+  });
   late MockMangaRepository mockRepository;
   late MockFavoritesStore mockFavoritesStore;
   late MockReadingHistoryStore mockHistoryStore;
@@ -252,5 +257,99 @@ void main() {
         verifyNever(() => mockRepository.getChapterList(any(), any(), any()));
       },
     );
+  });
+
+  group('收藏夹 chapterCount 与完结状态同步', () {
+    test('toggleFavorite 加入收藏时携带 chapterCount、altTitles、description 与完结状态',
+        () async {
+      MangaSummary? capturedManga;
+      bool? capturedCompleted;
+      when(
+        () => mockFavoritesStore.add(
+          any(),
+          isCompleted: any(named: 'isCompleted'),
+        ),
+      ).thenAnswer((inv) async {
+        capturedManga = inv.positionalArguments[0] as MangaSummary;
+        capturedCompleted = inv.namedArguments[#isCompleted] as bool?;
+      });
+
+      final cubit = build();
+      cubit.emit(DetailState(
+        status: DetailStatus.loaded,
+        isFavorite: false,
+        manga: const MangaDetail(
+          id: mangaId,
+          sourceId: sourceId,
+          title: '完结神作',
+          coverUrl: 'https://img/1.jpg',
+          author: '作者X',
+          altTitles: ['Alias A'],
+          description: '作品简介',
+          status: MangaStatus.completed,
+          latestChapter: '第3话',
+        ),
+        chapters: [chapter('c1'), chapter('c2'), chapter('c3')],
+      ));
+
+      await cubit.toggleFavorite();
+
+      expect(capturedManga, isNotNull);
+      expect(capturedManga!.chapterCount, 3);
+      expect(capturedManga!.altTitles, ['Alias A']);
+      expect(capturedManga!.description, '作品简介');
+      expect(capturedCompleted, isTrue);
+      await cubit.close();
+    });
+
+    test('loadChapters 拉取完整章节列表后，已收藏漫画自动写回最新 chapterCount 与完结状态',
+        () async {
+      when(() => mockRepository.getChapterList(sourceId, mangaId, 1))
+          .thenAnswer((_) async => ChapterListResult(
+                chapters: [chapter('c1'), chapter('c2')],
+                canLoadMore: true,
+              ));
+      when(() => mockRepository.getChapterList(sourceId, mangaId, 2))
+          .thenAnswer((_) async => ChapterListResult(
+                chapters: [chapter('c3'), chapter('c4')],
+                canLoadMore: false,
+              ));
+      when(
+        () => mockFavoritesStore.updateLatestChapter(
+          sourceId,
+          mangaId,
+          any(),
+          chapterCount: any(named: 'chapterCount'),
+          updateTime: any(named: 'updateTime'),
+          isCompleted: any(named: 'isCompleted'),
+        ),
+      ).thenAnswer((_) async {});
+
+      final cubit = build();
+      cubit.emit(const DetailState(
+        status: DetailStatus.loaded,
+        isFavorite: true,
+        manga: MangaDetail(
+          id: mangaId,
+          sourceId: sourceId,
+          title: '老收藏',
+          coverUrl: 'u',
+          status: MangaStatus.completed,
+        ),
+      ));
+
+      await cubit.loadChapters();
+
+      verify(
+        () => mockFavoritesStore.updateLatestChapter(
+          sourceId,
+          mangaId,
+          null,
+          chapterCount: 4,
+          isCompleted: true,
+        ),
+      ).called(1);
+      await cubit.close();
+    });
   });
 }

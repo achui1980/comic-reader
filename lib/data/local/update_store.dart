@@ -42,7 +42,7 @@ class NewChapter {
 /// Tracks which manga have unread updates (new chapters since last viewed).
 ///
 /// Storage format (key='update_status'):
-///   { 'items': [ NewChapter.toJson(), ... ] }
+///   { 'items': [ NewChapter.toJson(), ... ], 'lastAutoUpdateAt': '...' }
 ///
 /// Backward compatible with the legacy boolean format
 ///   `{ '<sourceId>_<mangaId>': true, ... }`
@@ -50,8 +50,10 @@ class NewChapter {
 class UpdateStore {
   final LocalStorage _storage;
   static const _key = 'update_status';
+  static const _lastAutoUpdateField = 'lastAutoUpdateAt';
 
   List<NewChapter>? _cache;
+  DateTime? _lastAutoUpdateAt;
 
   UpdateStore({required LocalStorage storage}) : _storage = storage;
 
@@ -60,8 +62,15 @@ class UpdateStore {
     final raw = await _storage.read(_key);
     if (raw == null) {
       _cache = [];
+      _lastAutoUpdateAt = null;
       return _cache!;
     }
+
+    final rawLastAuto = raw[_lastAutoUpdateField];
+    _lastAutoUpdateAt = rawLastAuto is String
+        ? DateTime.tryParse(rawLastAuto)
+        : null;
+
     final items = raw['items'];
     if (items is List) {
       _cache = items
@@ -94,8 +103,25 @@ class UpdateStore {
   }
 
   Future<void> _save() async {
-    final data = {'items': (_cache ?? []).map((c) => c.toJson()).toList()};
+    final data = <String, dynamic>{
+      'items': (_cache ?? []).map((c) => c.toJson()).toList(),
+      if (_lastAutoUpdateAt != null)
+        _lastAutoUpdateField: _lastAutoUpdateAt!.toIso8601String(),
+    };
     await _storage.write(_key, data);
+  }
+
+  /// 读取最近一次自动更新巡检完成时间。
+  Future<DateTime?> getLastAutoUpdateAt() async {
+    await _getData();
+    return _lastAutoUpdateAt;
+  }
+
+  /// 记录最近一次自动更新巡检完成时间。
+  Future<void> setLastAutoUpdateAt(DateTime time) async {
+    await _getData();
+    _lastAutoUpdateAt = time;
+    await _save();
   }
 
   /// Check if a manga has new chapters.
@@ -140,9 +166,10 @@ class UpdateStore {
     return data.map((c) => c.mangaKey).toSet();
   }
 
-  /// Clear all update badges.
+  /// Clear all update badges (preserves lastAutoUpdateAt).
   Future<void> clearAll() async {
+    await _getData();
     _cache = [];
-    await _storage.write(_key, {'items': []});
+    await _save();
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
 import 'favorites_store.dart';
 import 'update_store.dart';
@@ -10,8 +11,8 @@ import 'update_store.dart';
 ///
 /// For each favorited manga it fetches the latest info via [MangaRepository],
 /// compares `latestChapter` against the stored value, and on change records a
-/// structured [NewChapter] in [UpdateStore] and updates the favorite's cached
-/// latest chapter. Runs with bounded concurrency to avoid hammering sources.
+/// structured [NewChapter] in [UpdateStore] and batch-updates the favorites'
+/// cached metadata at the end of the scan.
 class LibraryUpdateService extends ChangeNotifier {
   final FavoritesStore _favoritesStore;
   final UpdateStore _updateStore;
@@ -37,22 +38,37 @@ class LibraryUpdateService extends ChangeNotifier {
   int get total => _total;
   int get foundCount => _foundCount;
 
-  /// Runs a full-library update scan. Safe to call fire-and-forget; if a scan
-  /// is already running the call is ignored. Returns the number of manga that
-  /// received new chapters.
-  Future<int> runUpdate() async {
+  /// Runs a library update scan. Safe to call fire-and-forget; if a scan is
+  /// already running the call is ignored. When [isAuto] is true, known
+  /// completed manga are skipped to save network requests.
+  Future<int> runUpdate({bool isAuto = false}) async {
     if (_isRunning) return 0;
 
     final favorites = await _favoritesStore.getAll();
     if (favorites.isEmpty) return 0;
 
+    final List<MangaSummary> queue;
+    if (isAuto) {
+      final completedKeys = await _favoritesStore.getCompletedKeys();
+      queue = favorites
+          .where((m) => !completedKeys.contains('${m.sourceId}_${m.id}'))
+          .toList();
+    } else {
+      queue = List.of(favorites);
+    }
+
+    if (queue.isEmpty) {
+      await _updateStore.setLastAutoUpdateAt(DateTime.now());
+      return 0;
+    }
+
     _isRunning = true;
     _progress = 0;
-    _total = favorites.length;
+    _total = queue.length;
     _foundCount = 0;
     notifyListeners();
 
-    final queue = List.of(favorites);
+    final pendingMetadataUpdates = <FavoriteMetadataUpdate>[];
     var index = 0;
 
     Future<void> worker() async {
@@ -63,9 +79,11 @@ class LibraryUpdateService extends ChangeNotifier {
           final detail =
               await _repository.getMangaInfo(manga.sourceId, manga.id);
           final latest = detail.latestChapter;
-          if (latest != null &&
+          final hasNewChapter = latest != null &&
               latest.isNotEmpty &&
-              latest != manga.latestChapter) {
+              latest != manga.latestChapter;
+
+          if (hasNewChapter) {
             await _updateStore.addNewChapter(NewChapter(
               sourceId: manga.sourceId,
               mangaId: manga.id,
@@ -74,9 +92,33 @@ class LibraryUpdateService extends ChangeNotifier {
               chapterTitle: latest,
               foundAt: DateTime.now().toIso8601String(),
             ));
-            await _favoritesStore.updateLatestChapter(
-                manga.sourceId, manga.id, latest);
             _foundCount++;
+          }
+
+          final nextChapterCount = (detail.chapters.isNotEmpty &&
+                  detail.chapters.length > (manga.chapterCount ?? 0))
+              ? detail.chapters.length
+              : null;
+          final nextUpdateTime = (detail.updateTime != null &&
+                  detail.updateTime!.isNotEmpty &&
+                  detail.updateTime != manga.updateTime)
+              ? detail.updateTime
+              : null;
+          final nextIsCompleted =
+              detail.status == MangaStatus.completed ? true : null;
+
+          if (hasNewChapter ||
+              nextChapterCount != null ||
+              nextUpdateTime != null ||
+              nextIsCompleted != null) {
+            pendingMetadataUpdates.add(FavoriteMetadataUpdate(
+              sourceId: manga.sourceId,
+              mangaId: manga.id,
+              latestChapter: hasNewChapter ? latest : null,
+              chapterCount: nextChapterCount,
+              updateTime: nextUpdateTime,
+              isCompleted: nextIsCompleted,
+            ));
           }
         } catch (e) {
           debugPrint('[library-update] 单本漫画检查更新失败: $e');
@@ -92,6 +134,10 @@ class LibraryUpdateService extends ChangeNotifier {
       await Future.wait(
         List.generate(_concurrency, (_) => worker()),
       );
+      if (pendingMetadataUpdates.isNotEmpty) {
+        await _favoritesStore.updateMetadataBatch(pendingMetadataUpdates);
+      }
+      await _updateStore.setLastAutoUpdateAt(DateTime.now());
     } finally {
       _isRunning = false;
       notifyListeners();

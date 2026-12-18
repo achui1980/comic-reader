@@ -43,6 +43,10 @@ void main() {
     historyStore = MockReadingHistoryStore();
     downloadManager = MockDownloadManager();
     repository = MockMangaRepository();
+
+    when(() => favoritesStore.getShelfPrefs()).thenAnswer((_) async => null);
+    when(() => favoritesStore.saveShelfPrefs(any())).thenAnswer((_) async {});
+    when(() => historyStore.getHistory()).thenAnswer((_) async => []);
   });
 
   HomeCubit buildCubit() => HomeCubit(
@@ -496,4 +500,230 @@ void main() {
           )).called(1);
     },
   );
+
+  group('未读章节角标计算与最近阅读时间提取', () {
+    test('loadFavorites 计算已知总章数漫画的未读数(下限为0)，跳过 chapterCount==null 的存量收藏，并提取最近阅读时间', () async {
+      const mKnown = MangaSummary(
+        id: 'm1',
+        sourceId: 's1',
+        title: 'Known',
+        coverUrl: '',
+        chapterCount: 15,
+      );
+      const mOverRead = MangaSummary(
+        id: 'm2',
+        sourceId: 's1',
+        title: 'OverRead',
+        coverUrl: '',
+        chapterCount: 2,
+      );
+      const mLegacy = MangaSummary(
+        id: 'm3',
+        sourceId: 's1',
+        title: 'Legacy',
+        coverUrl: '',
+      );
+
+      when(() => favoritesStore.getAll())
+          .thenAnswer((_) async => [mKnown, mOverRead, mLegacy]);
+      when(() => updateStore.getAllUpdated()).thenAnswer((_) async => <String>{});
+      when(() => categoryStore.getAll()).thenAnswer((_) async => []);
+      when(() => favoritesStore.getCategoryMap())
+          .thenAnswer((_) async => <String, List<String>>{});
+      when(() => historyStore.getReadChapters('s1', 'm1'))
+          .thenAnswer((_) async => {'c1', 'c2', 'c3'});
+      when(() => historyStore.getReadChapters('s1', 'm2'))
+          .thenAnswer((_) async => {'c1', 'c2', 'c3', 'c4'});
+      when(() => historyStore.getHistory()).thenAnswer((_) async => [
+            const HistoryEntry(
+              sourceId: 's1',
+              mangaId: 'm1',
+              mangaTitle: 'Known',
+              coverUrl: '',
+              chapterId: 'c3',
+              chapterTitle: 'Ch3',
+              page: 0,
+              timestamp: '2026-05-10T12:00:00.000Z',
+            ),
+          ]);
+
+      final cubit = buildCubit();
+      await cubit.loadFavorites();
+
+      expect(cubit.state.unreadCounts['s1_m1'], 12);
+      expect(cubit.state.unreadCounts['s1_m2'], 0);
+      expect(cubit.state.unreadCounts.containsKey('s1_m3'), isFalse);
+      verifyNever(() => historyStore.getReadChapters('s1', 'm3'));
+      expect(
+        cubit.state.lastReadTimes['s1_m1'],
+        DateTime.parse('2026-05-10T12:00:00.000Z'),
+      );
+    });
+  });
+
+  group('书架多维排序、快捷筛选与持久化', () {
+    const mAlpha = MangaSummary(
+      id: 'alpha',
+      sourceId: 's1',
+      title: 'Alpha',
+      coverUrl: '',
+      updateTime: '2026-05-01',
+      chapterCount: 10,
+    );
+    const mCharlie = MangaSummary(
+      id: 'charlie',
+      sourceId: 's1',
+      title: 'Charlie',
+      coverUrl: '',
+      updateTime: '2026-05-03',
+      chapterCount: 5,
+    );
+    const mBravo = MangaSummary(
+      id: 'bravo',
+      sourceId: 's1',
+      title: 'Bravo',
+      coverUrl: '',
+      updateTime: '2026-05-02',
+    );
+
+    final baseState = HomeState(
+      status: HomeStatus.loaded,
+      favorites: const [mCharlie, mAlpha, mBravo],
+      updatedKeys: const {'s1_bravo'},
+      unreadCounts: const {
+        's1_charlie': 0,
+        's1_alpha': 7,
+      },
+      lastReadTimes: {
+        's1_alpha': DateTime.utc(2026, 5, 10, 8),
+        's1_bravo': DateTime.utc(2026, 5, 12, 9),
+      },
+    );
+
+    test('各排序模式按预期稳定排序', () {
+      // addedOrder: 保持收藏原始顺序
+      expect(
+        baseState.copyWith(sortMode: ShelfSortMode.addedOrder)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['charlie', 'alpha', 'bravo'],
+      );
+
+      // recentlyRead: bravo(5/12) -> alpha(5/10) -> charlie(未读排最后)
+      expect(
+        baseState.copyWith(sortMode: ShelfSortMode.recentlyRead)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['bravo', 'alpha', 'charlie'],
+      );
+
+      // recentlyUpdated: updatedKeys(bravo) 优先 -> 其余按 updateTime 降序 charlie(5/03) -> alpha(5/01)
+      expect(
+        baseState.copyWith(sortMode: ShelfSortMode.recentlyUpdated)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['bravo', 'charlie', 'alpha'],
+      );
+
+      // titleAsc: Alpha -> Bravo -> Charlie
+      expect(
+        baseState.copyWith(sortMode: ShelfSortMode.titleAsc)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['alpha', 'bravo', 'charlie'],
+      );
+
+      // unreadDesc: alpha(7) -> bravo(0但有更新) -> charlie(0)
+      expect(
+        baseState.copyWith(sortMode: ShelfSortMode.unreadDesc)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['alpha', 'bravo', 'charlie'],
+      );
+    });
+
+    test('快捷筛选 filterUnreadOnly / filterUpdatedOnly / searchQuery 正确过滤', () {
+      // filterUnreadOnly: 保留 unreadCount > 0 (alpha) 或 hasUpdate (bravo)，剔除已读完且无更新的 charlie
+      expect(
+        baseState.copyWith(filterUnreadOnly: true)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['alpha', 'bravo'],
+      );
+
+      // filterUpdatedOnly: 仅保留 updatedKeys 中的 bravo
+      expect(
+        baseState.copyWith(filterUpdatedOnly: true)
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['bravo'],
+      );
+
+      // searchQuery: 忽略大小写匹配书名
+      expect(
+        baseState.copyWith(searchQuery: 'CHAR')
+            .filteredFavorites
+            .map((m) => m.id)
+            .toList(),
+        ['charlie'],
+      );
+    });
+
+    test('修改排序与筛选会持久化到 FavoritesStore，且重启后 loadFavorites 自动恢复', () async {
+      Map<String, dynamic>? savedPrefs;
+      when(() => favoritesStore.saveShelfPrefs(any())).thenAnswer((inv) async {
+        savedPrefs = Map<String, dynamic>.from(
+          inv.positionalArguments.first as Map,
+        );
+      });
+      when(() => favoritesStore.getShelfPrefs())
+          .thenAnswer((_) async => savedPrefs);
+      when(() => favoritesStore.getAll()).thenAnswer((_) async => [mCharlie, mAlpha]);
+      when(() => updateStore.getAllUpdated()).thenAnswer((_) async => <String>{});
+      when(() => categoryStore.getAll()).thenAnswer((_) async => []);
+      when(() => favoritesStore.getCategoryMap())
+          .thenAnswer((_) async => <String, List<String>>{});
+      when(() => historyStore.getReadChapters(any(), any()))
+          .thenAnswer((_) async => <String>{});
+
+      final cubit1 = buildCubit();
+      await cubit1.loadFavorites();
+      await cubit1.setSortMode(ShelfSortMode.titleAsc);
+      await cubit1.setFilterUnreadOnly(true);
+      await cubit1.setFilterUpdatedOnly(true);
+
+      expect(savedPrefs, {
+        'sortMode': 'titleAsc',
+        'filterUnreadOnly': true,
+        'filterUpdatedOnly': true,
+      });
+
+      // 模拟重启 App 后新建 Cubit
+      final cubit2 = buildCubit();
+      await cubit2.loadFavorites();
+      expect(cubit2.state.sortMode, ShelfSortMode.titleAsc);
+      expect(cubit2.state.filterUnreadOnly, isTrue);
+      expect(cubit2.state.filterUpdatedOnly, isTrue);
+
+      // clearFilters 仅清除筛选条件，保留排序方式
+      await cubit2.clearFilters();
+      expect(cubit2.state.sortMode, ShelfSortMode.titleAsc);
+      expect(cubit2.state.filterUnreadOnly, isFalse);
+      expect(cubit2.state.filterUpdatedOnly, isFalse);
+
+      // resetSortAndFilters 重置全部
+      await cubit2.setFilterUnreadOnly(true);
+      await cubit2.resetSortAndFilters();
+      expect(cubit2.state.sortMode, ShelfSortMode.addedOrder);
+      expect(cubit2.state.filterUnreadOnly, isFalse);
+      expect(cubit2.state.filterUpdatedOnly, isFalse);
+    });
+  });
 }
