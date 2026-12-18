@@ -17,8 +17,7 @@ class HotManga extends MangaSource {
   // Domain options
   static const String _domainInternational = 'www.manga2026.com';
   static const String _domainMainland = 'www.manga2026.xyz';
-
-  String _activeDomain = _domainInternational;
+  static const String _domainMirror = 'www.relamanhua.com';
 
   String _mangaKey = _defaultKey;
   final CopyAppSigner _signer = CopyAppSigner();
@@ -35,8 +34,8 @@ class HotManga extends MangaSource {
       RegExp(r'class="disPass"[^>]+contentKey="([^"]+)"');
   static final _imageUrlPattern = RegExp(r'\.c[0-9]+x\.');
 
-  String get _baseUrl => 'https://$_activeDomain';
-  String get _apiUrl => 'https://$_activeDomain/api/v3';
+  String get _baseUrl => effectiveBaseUrl;
+  String get _apiUrl => '$effectiveBaseUrl/api/v3';
 
   static const String _userAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
@@ -65,23 +64,34 @@ class HotManga extends MangaSource {
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
       };
 
+  void _selectBuiltinDomain(String host) {
+    final target = 'https://$host';
+    resetDomainIndex();
+    final total = candidateBaseUrls.length;
+    for (var i = 0; i < total; i++) {
+      if (effectiveBaseUrl == target) return;
+      if (!switchToNextDomain()) break;
+    }
+  }
+
   /// Switch to mainland domain
   void useMasilandDomain() {
-    _activeDomain = _domainMainland;
+    _selectBuiltinDomain(_domainMainland);
   }
 
   /// Switch to international domain
   void useInternationalDomain() {
-    _activeDomain = _domainInternational;
+    _selectBuiltinDomain(_domainInternational);
   }
 
   /// Get current active domain
-  String get activeDomain => _activeDomain;
+  String get activeDomain =>
+      Uri.tryParse(effectiveBaseUrl)?.host ?? _domainInternational;
 
   /// Set active domain directly
   set activeDomain(String domain) {
     if (domain == _domainInternational || domain == _domainMainland) {
-      _activeDomain = domain;
+      _selectBuiltinDomain(domain);
     }
   }
 
@@ -105,6 +115,23 @@ class HotManga extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => 'https://$_domainInternational';
+
+  @override
+  List<String> get fallbackBaseUrls => const [
+        'https://$_domainMainland',
+        'https://$_domainMirror',
+      ];
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'manga2026.com',
+        'manga2026.xyz',
+        'relamanhua.com',
+        'mangafuna.xyz',
+      ];
 
   @override
   bool get needsProxy => true;

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:comic_reader/core/models/fetch_config.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
 /// Abstract base class for all manga source plugins.
@@ -203,18 +204,133 @@ abstract class MangaSource {
   /// endpoints return the same shape as sign-in.
   Map<String, dynamic>? parseRefresh(dynamic response) => parseSignIn(response);
 
+  // --- Domain Fallback & Per-Source Proxy Host Metadata ---
+
+  /// 默认主域名（默认取 [href]）。API 域名与网页 [href] 不同的源（如 JmComic、PicaComic）可覆写。
+  String? get defaultBaseUrl => href;
+
+  /// 内置备用主域名列表（不含末尾 `/`），当主域名不可达时按顺序轮换。
+  List<String> get fallbackBaseUrls => const [];
+
+  /// 除主站/备用站外需要跟随该源代理策略的图片 CDN 或附属 API 域名后缀（如 `'hamreus.com'`）。
+  List<String> get extraProxyHosts => const [];
+
+  String? _customBaseUrl;
+  int _domainIndex = 0;
+
+  String? get customBaseUrl => _customBaseUrl;
+
+  set customBaseUrl(String? value) {
+    final normalized =
+        value == null ? '' : SourceNetworkConfig.normalizeBaseUrl(value);
+    final next = normalized.isEmpty ? null : normalized;
+    if (_customBaseUrl != next) {
+      _customBaseUrl = next;
+      _domainIndex = 0;
+    }
+  }
+
+  /// 去重保序的候选基础域名链：自定义域名（如有） -> 默认主域名 -> 备用域名列表。
+  List<String> get candidateBaseUrls {
+    final result = <String>[];
+    void addUrl(String? raw) {
+      if (raw == null) return;
+      final cleaned = SourceNetworkConfig.normalizeBaseUrl(raw);
+      if (cleaned.isNotEmpty && !result.contains(cleaned)) {
+        result.add(cleaned);
+      }
+    }
+
+    addUrl(_customBaseUrl);
+    addUrl(defaultBaseUrl);
+    for (final fb in fallbackBaseUrls) {
+      addUrl(fb);
+    }
+    return result;
+  }
+
+  /// 当前生效的基础域名（无尾部 `/`）。
+  String get effectiveBaseUrl {
+    final candidates = candidateBaseUrls;
+    if (candidates.isEmpty) return '';
+    final safeIndex = _domainIndex.clamp(0, candidates.length - 1);
+    return candidates[safeIndex];
+  }
+
+  /// 剩余可回退重试的候选域名次数。
+  int get maxDomainRetries {
+    final len = candidateBaseUrls.length;
+    return len > 1 ? len - 1 : 0;
+  }
+
+  /// 切换到下一个候选域名。存在备选时返回 true。
+  bool switchToNextDomain() {
+    final candidates = candidateBaseUrls;
+    if (candidates.length <= 1) return false;
+    final safeIndex = _domainIndex.clamp(0, candidates.length - 1);
+    _domainIndex = (safeIndex + 1) % candidates.length;
+    return true;
+  }
+
+  /// 重置回首选域名索引。
+  void resetDomainIndex() {
+    _domainIndex = 0;
+  }
+
+  /// 聚合该源关联的全部域名后缀（小写），供分源代理路由表使用。
+  Set<String> get associatedHosts {
+    final hosts = <String>{};
+    void addFromUrl(String? url) {
+      if (url == null || url.trim().isEmpty) return;
+      final host = Uri.tryParse(url.trim())?.host.toLowerCase();
+      if (host != null && host.isNotEmpty) {
+        hosts.add(host);
+      }
+    }
+
+    addFromUrl(href);
+    addFromUrl(cloudflareUrl);
+    for (final candidate in candidateBaseUrls) {
+      addFromUrl(candidate);
+    }
+    for (final rawHost in extraProxyHosts) {
+      final trimmed = rawHost.trim().toLowerCase();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.contains('://')) {
+        addFromUrl(trimmed);
+      } else {
+        final cleaned = trimmed.split('/').first.split(':').first;
+        if (cleaned.isNotEmpty) hosts.add(cleaned);
+      }
+    }
+    return hosts;
+  }
+
   /// Build PluginInfo from this source
-  PluginInfo get info => PluginInfo(
-    id: id,
-    name: name,
-    shortName: shortName,
-    description: description,
-    score: score,
-    href: href,
-    disabled: disabled,
-    needsProxy: needsProxy,
-    isAdult: isAdult,
-  );
+  PluginInfo get info {
+    final defUrl = defaultBaseUrl == null
+        ? null
+        : SourceNetworkConfig.normalizeBaseUrl(defaultBaseUrl!);
+    final effUrl = effectiveBaseUrl;
+    return PluginInfo(
+      id: id,
+      name: name,
+      shortName: shortName,
+      description: description,
+      score: score,
+      href: href,
+      disabled: disabled,
+      needsProxy: needsProxy,
+      isAdult: isAdult,
+      defaultBaseUrl: (defUrl == null || defUrl.isEmpty) ? null : defUrl,
+      fallbackBaseUrls: fallbackBaseUrls
+          .map(SourceNetworkConfig.normalizeBaseUrl)
+          .where((u) => u.isNotEmpty)
+          .toList(growable: false),
+      effectiveBaseUrl: effUrl.isEmpty ? null : effUrl,
+      customBaseUrl: customBaseUrl,
+    );
+  }
 
   // --- Discovery ---
   FetchConfig prepareDiscoveryFetch(int page, Map<String, String> filters);

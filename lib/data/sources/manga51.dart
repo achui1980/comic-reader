@@ -19,8 +19,10 @@ import 'package:comic_reader/domain/entities/entities.dart';
 class Manga51 extends MangaSource {
   static const String sourceId = 'manga51';
 
+  static const String _defaultBaseUrl = 'https://m.51manga.com';
+
   /// Host used for every request.
-  static const String _baseUrl = 'https://m.51manga.com';
+  String get _baseUrl => effectiveBaseUrl;
 
   /// Host used for the anti-hotlink Referer and for opening pages in a browser.
   static const String _pcBaseUrl = 'https://www.51manga.com';
@@ -90,6 +92,12 @@ class Manga51 extends MangaSource {
 
   @override
   String? get href => _pcBaseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['51manga.com', 'baipiaoguai.org'];
 
   @override
   bool get isAdult => true;

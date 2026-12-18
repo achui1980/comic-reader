@@ -37,6 +37,10 @@ class PluginInfo extends Equatable {
   final bool disabled;
   final bool needsProxy;
   final bool isAdult;
+  final String? defaultBaseUrl;
+  final List<String> fallbackBaseUrls;
+  final String? effectiveBaseUrl;
+  final String? customBaseUrl;
 
   const PluginInfo({
     required this.id,
@@ -48,8 +52,26 @@ class PluginInfo extends Equatable {
     this.disabled = false,
     this.needsProxy = false,
     this.isAdult = false,
+    this.defaultBaseUrl,
+    this.fallbackBaseUrls = const [],
+    this.effectiveBaseUrl,
+    this.customBaseUrl,
   });
 
   @override
-  List<Object?> get props => [id, name, shortName, description, score, href, disabled, needsProxy, isAdult];
+  List<Object?> get props => [
+        id,
+        name,
+        shortName,
+        description,
+        score,
+        href,
+        disabled,
+        needsProxy,
+        isAdult,
+        defaultBaseUrl,
+        fallbackBaseUrls,
+        effectiveBaseUrl,
+        customBaseUrl,
+      ];
 }

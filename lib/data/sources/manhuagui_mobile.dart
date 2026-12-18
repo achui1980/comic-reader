@@ -13,7 +13,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 
 class ManhuaGuiMobile extends MangaSource {
   static const String sourceId = 'mhgm';
-  static const String _baseUrl = 'https://m.manhuagui.com';
+  static const String _defaultBaseUrl = 'https://m.manhuagui.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _mobileUA =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) '
@@ -60,6 +62,19 @@ class ManhuaGuiMobile extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get fallbackBaseUrls => const ['https://tw.manhuagui.com'];
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'manhuagui.com',
+        'mhgui.com',
+        'hamreus.com',
+      ];
 
   @override
   bool get needsProxy => true;

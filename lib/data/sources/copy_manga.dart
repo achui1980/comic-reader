@@ -9,9 +9,13 @@ import 'package:comic_reader/domain/entities/entities.dart';
 
 class CopyManga extends MangaSource {
   static const String sourceId = 'copy';
-  static const String _baseUrl = 'https://www.mangacopy.com';
-  static const String _apiUrl = 'https://api.mangacopy.com/api/v3';
+  static const String _defaultBaseUrl = 'https://www.mangacopy.com';
   static const _defaultKey = 'xxymanga.zzl.key';
+
+  String get _baseUrl => effectiveBaseUrl;
+  String get _apiUrl => _baseUrl == _defaultBaseUrl
+      ? 'https://api.mangacopy.com/api/v3'
+      : '$_baseUrl/api/v3';
 
   /// 网页版章节列表 (`/comicdetail/<id>/chapters`) 的 AES 密钥，
   /// 对应详情页里的 `var ccz = '...'`（热辣页面里的 `disposable`）。
@@ -41,11 +45,11 @@ class CopyManga extends MangaSource {
     'User-Agent': 'COPY/3.0.0',
   };
 
-  static const Map<String, String> _imageHeaders = {
-    'Accept':
-        'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-    'Referer': 'https://www.mangacopy.com',
-  };
+  Map<String, String> get _imageHeaders => {
+        'Accept':
+            'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+        'Referer': _baseUrl,
+      };
 
   static const String _userAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36';
@@ -70,6 +74,23 @@ class CopyManga extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get fallbackBaseUrls => const [
+        'https://www.2026copy.com',
+        'https://www.copy20.com',
+      ];
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'mangacopy.com',
+        'manga2026.com',
+        'mangafuna.xyz',
+        'hi77-overseas.mangafuna.xyz',
+      ];
 
   @override
   bool get needsProxy => true;

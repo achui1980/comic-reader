@@ -1,3 +1,5 @@
+import 'package:comic_reader/core/models/source_network_config.dart';
+
 import 'manga_source.dart';
 
 /// Registry of all available manga source plugins.
@@ -11,6 +13,14 @@ class SourceRegistry {
   void register(MangaSource source) {
     _sources[source.id] = source;
     _defaultSourceId ??= source.id;
+  }
+
+  /// Apply per-source network configurations (such as custom base URLs).
+  void applyNetworkConfigs(Map<String, SourceNetworkConfig> configs) {
+    for (final source in _sources.values) {
+      final cfg = configs[source.id];
+      source.customBaseUrl = cfg?.customBaseUrl;
+    }
   }
 
   /// Set user-disabled source IDs

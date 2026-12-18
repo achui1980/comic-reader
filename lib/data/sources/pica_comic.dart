@@ -12,8 +12,10 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// API-based source with HMAC-SHA256 signed requests.
 class PicaComic extends MangaSource {
   static const String sourceId = 'pica';
-  static const String _baseUrl = 'https://picaapi.picacomic.com';
+  static const String _defaultBaseUrl = 'https://picaapi.picacomic.com';
   static const String _webUrl = 'https://manhuabika.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _apiKey = 'C69BAF41DA5ABD1FFEDC6D2FEA56B';
   static const String _secretKey =
@@ -58,6 +60,17 @@ class PicaComic extends MangaSource {
 
   @override
   String? get href => _webUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'picacomic.com',
+        'manhuabika.com',
+        'wikawika.xyz',
+        'picacn.xyz',
+      ];
 
   @override
   bool get needsProxy => true;
@@ -214,7 +227,7 @@ class PicaComic extends MangaSource {
       String keyword, int page, Map<String, String> filters) {
     final sort = filters['sort'] ?? 'dd';
     const path = 'comics/advanced-search';
-    const url = '$_baseUrl/$path';
+    final url = '$_baseUrl/$path';
     final body = jsonEncode({
       'keyword': keyword,
       'sort': sort,

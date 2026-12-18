@@ -27,7 +27,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 ///   images       GET  /api/comic/image/{cid}?page=&page_size=&image_source=
 class Manwaye extends MangaSource {
   static const String sourceId = 'manwaye';
-  static const String _baseUrl = 'https://www.manwacs.cc';
+  static const String _defaultBaseUrl = 'https://www.manwacs.cc';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   /// Chapter image CDN. `window.IMAGE_SOURCES` on the reader page labels this
   /// one 高速源 (fastest); the documented alternates are `https://mwtuwu.cc`
@@ -57,6 +59,23 @@ class Manwaye extends MangaSource {
   @override
   String? get href => _baseUrl;
 
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get fallbackBaseUrls => const [
+        'https://manwauu.cc',
+        'https://manwari.cc',
+      ];
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'mwzu.cc',
+        'mhttu.cc',
+        '52.128.238.250',
+        '38.246.114.12',
+      ];
+
   /// Mixed-content site: the front page is mainstream 少年/恋爱 manga, but the
   /// catalogue has explicit 19r / 无码 sections and adult tags appear on
   /// ordinary works, so the whole source is gated behind the 18+ switch.
@@ -67,7 +86,7 @@ class Manwaye extends MangaSource {
   bool get needsProxy => true;
 
   @override
-  Map<String, String>? get defaultHeaders => const {
+  Map<String, String>? get defaultHeaders => {
         'User-Agent':
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
                 '(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
