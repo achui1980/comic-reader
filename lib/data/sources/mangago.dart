@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:encrypt/encrypt.dart' as encrypt;
 import 'package:html/parser.dart' as html_parser;
 import 'package:html/dom.dart' as dom;
@@ -32,7 +33,7 @@ class Mangago extends MangaSource {
   static const String _baseUrl = 'https://www.mangago.me';
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+      '(KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36';
 
   @override
   String get id => sourceId;
@@ -366,6 +367,26 @@ class Mangago extends MangaSource {
     // Fall back to the /genre/ advanced-listing layout.
     if (results.isEmpty) {
       results.addAll(_parseGenreListData(document));
+    }
+
+    if (results.isEmpty) {
+      // Keep the diagnostic bounded and exclude embedded scripts/styles.
+      final previewDocument = html_parser.parse(htmlStr.replaceAll(
+        RegExp(r'<(script|style|noscript|template)\b[^>]*>[\s\S]*?</\1\s*>',
+            caseSensitive: false),
+        '',
+      ));
+      final text = (previewDocument.body?.text ?? '')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      final preview = text.length > 160 ? text.substring(0, 160) : text;
+      debugPrint('[Mangago] empty list htmlLength=${htmlStr.length} '
+          'searchItems=${document.querySelectorAll('#search_list li').length} '
+          'genreItems=${document.querySelectorAll('.updatesli').length} '
+          '${jsonEncode({
+            'title': document.querySelector('title')?.text.trim() ?? '',
+            'body': preview,
+          })}');
     }
 
     return results;

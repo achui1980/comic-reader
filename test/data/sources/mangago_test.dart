@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
@@ -19,6 +20,13 @@ void main() {
     });
     test('has href', () {
       expect(source.href, 'https://www.mangago.me');
+    });
+    test('uses Chrome 160 UA for WebView and default request headers', () {
+      const expectedUa =
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36';
+      expect(source.userAgent, expectedUa);
+      expect(source.defaultHeaders?['User-Agent'], expectedUa);
     });
     test('is not disabled', () {
       expect(source.disabled, false);
@@ -140,6 +148,64 @@ void main() {
       final url = source.getChapterWebUrl('jinx', 'uu/br_chapter-128596');
       expect(url,
           'https://www.mangago.me/read-manga/jinx/uu/br_chapter-128596/');
+    });
+  });
+
+  group('Mangago empty-list diagnostics', () {
+    late DebugPrintCallback originalDebugPrint;
+    late List<String> logs;
+
+    setUp(() {
+      originalDebugPrint = debugPrint;
+      logs = [];
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+    });
+
+    tearDown(() {
+      debugPrint = originalDebugPrint;
+    });
+
+    test('reports candidate counts when entries cannot be parsed', () {
+      const html = '''
+        <html><head><title>All Genres</title></head><body>
+          <ul id="search_list"><li>No manga link</li></ul>
+          <div class="updatesli">Missing title</div>
+        </body></html>
+      ''';
+
+      expect(source.parseDiscovery(html), isEmpty);
+      expect(logs, hasLength(1));
+      expect(logs.single, contains('[Mangago] empty list'));
+      expect(logs.single, contains('htmlLength=${html.length}'));
+      expect(logs.single, contains('searchItems=1'));
+      expect(logs.single, contains('genreItems=1'));
+      expect(logs.single, contains('All Genres'));
+      expect(logs.single, contains('No manga link'));
+    });
+
+    test('limits the body preview and excludes script contents', () {
+      final html = '<html><body><script>secret-cookie</script>'
+          '${'A' * 160}DO_NOT_LOG</body></html>';
+
+      expect(source.parseSearch(html), isEmpty);
+      expect(logs, hasLength(1));
+      expect(logs.single, contains('"body":"${'A' * 160}"'));
+      expect(logs.single, isNot(contains('DO_NOT_LOG')));
+      expect(logs.single, isNot(contains('secret-cookie')));
+      expect(logs.single, isNot(contains('<html>')));
+    });
+
+    test('does not log empty-list diagnostics for a parsed entry', () {
+      const html = '''
+        <ul id="search_list"><li>
+          <a href="/read-manga/futago/" title="Futago"></a>
+        </li></ul>
+      ''';
+
+      expect(source.parseDiscovery(html).single.id, 'futago');
+      expect(logs, isEmpty);
     });
   });
 

@@ -518,6 +518,12 @@ class _SourceWebView {
       throw StateError('WebView render failed to read HTML for $url: $e');
     }
 
+    if (sourceId == 'mangago') {
+      debugPrint('[WVFetch] $sourceId render result target=$url ready=$ready '
+          'elapsed=${sw.elapsedMilliseconds}ms htmlLength=${html.length} '
+          '${await describePage()}');
+    }
+
     return WebViewFetchResult(
       statusCode: ready ? 200 : 403,
       body: html,
