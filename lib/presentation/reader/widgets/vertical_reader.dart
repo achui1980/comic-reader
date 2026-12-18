@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:typed_data' show Uint8List;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
+import 'package:comic_reader/data/local/chapter_cache_service.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
@@ -28,6 +31,9 @@ class VerticalReader extends StatefulWidget {
 class _VerticalReaderState extends State<VerticalReader> {
   late final ScrollController _scrollController;
 
+  /// Real rendered height (in logical pixels) for each page index.
+  final Map<int, double> _itemHeights = {};
+
   /// Tracks which page indices have already been prefetched this session,
   /// to avoid re-issuing the same download on every scroll tick.
   final Set<int> _prefetchedIndices = {};
@@ -36,52 +42,262 @@ class _VerticalReaderState extends State<VerticalReader> {
   /// requests, to avoid re-issuing the same events on every scroll tick.
   int? _lastKnownPage;
 
+  /// Suppresses intermediate [_onScroll] page calculations while a
+  /// programmatic jump is repositioning the scroll view.
+  bool _isProgrammaticJump = false;
+
+  /// Incremented on every new programmatic jump or user drag start to cancel
+  /// stale post-frame height-refinement callbacks.
+  int _jumpGeneration = 0;
+
+  /// Whether the initial [widget.initialPage] positioning still needs to run
+  /// (e.g. if the widget first mounted with an empty image list).
+  bool _pendingInitialPosition = true;
+
   @override
   void initState() {
     super.initState();
     _scrollController = ScrollController();
     _scrollController.addListener(_onScroll);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _applyInitialPositionIfNeeded();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant VerticalReader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.images, widget.images)) return;
+
+    if (oldWidget.images.isEmpty && widget.images.isNotEmpty) {
+      _pendingInitialPosition = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _applyInitialPositionIfNeeded();
+      });
+      return;
+    }
+
+    final isSameChapterPrefix = oldWidget.images.isNotEmpty &&
+        widget.images.length >= oldWidget.images.length &&
+        (oldWidget.images.first.url.isEmpty ||
+            oldWidget.images.first.url == widget.images.first.url);
+
+    if (!isSameChapterPrefix) {
+      // Chapter switched: clear old chapter height cache & prefetch marks.
+      _jumpGeneration++;
+      _itemHeights.clear();
+      _prefetchedIndices.clear();
+      _lastKnownPage = null;
+      _pendingInitialPosition = true;
+      if (widget.images.isNotEmpty && widget.initialPage <= 0) {
+        if (_scrollController.hasClients) {
+          _isProgrammaticJump = true;
+          try {
+            _scrollController.jumpTo(0);
+          } finally {
+            _isProgrammaticJump = false;
+          }
+        }
+        _lastKnownPage = 0;
+        _pendingInitialPosition = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || widget.images.isEmpty) return;
+          _prefetchWindow(0);
+          final bloc = context.read<ReaderBloc>();
+          if (bloc.state.translationEnabled) {
+            bloc.add(const TranslatePageRequested(pageIndex: 0));
+          }
+        });
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _applyInitialPositionIfNeeded();
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
+    _jumpGeneration++;
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _applyInitialPositionIfNeeded() {
+    if (!mounted || !_pendingInitialPosition || widget.images.isEmpty) return;
+    if (!_scrollController.hasClients) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _applyInitialPositionIfNeeded();
+      });
+      return;
+    }
+    _pendingInitialPosition = false;
+    final target = widget.initialPage.clamp(0, widget.images.length - 1);
+    _lastKnownPage = target;
+    _prefetchWindow(target);
+    final bloc = context.read<ReaderBloc>();
+    if (bloc.state.translationEnabled) {
+      bloc.add(TranslatePageRequested(pageIndex: target));
+      if (target + 1 < widget.images.length) {
+        bloc.add(TranslatePageRequested(pageIndex: target + 1));
+      }
+    }
+    if (target > 0) {
+      _jumpToPage(target);
+    }
+  }
+
+  double _fallbackItemHeight(double screenWidth) {
+    if (_itemHeights.isNotEmpty) {
+      var sum = 0.0;
+      for (final h in _itemHeights.values) {
+        sum += h;
+      }
+      final avg = sum / _itemHeights.length;
+      if (avg > 0) return avg;
+    }
+    final width = screenWidth > 0 ? screenWidth : 400.0;
+    return width * 1.4;
+  }
+
+  double _heightOfItem(int index, double fallback) {
+    final recorded = _itemHeights[index];
+    if (recorded != null && recorded > 0) return recorded;
+    return fallback;
+  }
+
+  /// Cumulative top offset of [page] using recorded [_itemHeights] and
+  /// falling back to the average of measured heights (or `screenWidth * 1.4`).
+  double _offsetForPage(int page, double screenWidth) {
+    if (widget.images.isEmpty) return 0.0;
+    final clamped = page.clamp(0, widget.images.length - 1);
+    final fallback = _fallbackItemHeight(screenWidth);
+    var offset = 0.0;
+    for (var i = 0; i < clamped; i++) {
+      offset += _heightOfItem(i, fallback);
+    }
+    return offset;
+  }
+
+  /// Resolves the page index at the viewport reading probe (`scrollOffset + 1/3 * viewportHeight`).
+  int _pageForScroll({
+    required double scrollOffset,
+    required double viewportHeight,
+    required double maxScrollExtent,
+    required double screenWidth,
+    required bool isAppendingNext,
+  }) {
+    final count = widget.images.length;
+    if (count <= 1 || scrollOffset <= 1.0) return 0;
+    if (!isAppendingNext &&
+        maxScrollExtent > 0 &&
+        scrollOffset >= maxScrollExtent - 1.0) {
+      return count - 1;
+    }
+
+    final probe = scrollOffset + viewportHeight / 3.0;
+    final fallback = _fallbackItemHeight(screenWidth);
+    var cumulative = 0.0;
+    for (var i = 0; i < count; i++) {
+      cumulative += _heightOfItem(i, fallback);
+      if (probe < cumulative) {
+        return i;
+      }
+    }
+    return count - 1;
+  }
+
+  void _jumpToPage(int page, {int remainingCorrections = 2}) {
+    if (!mounted || !_scrollController.hasClients || widget.images.isEmpty) {
+      return;
+    }
+    final target = page.clamp(0, widget.images.length - 1);
+    final generation = ++_jumpGeneration;
+    _performJumpStep(
+      target: target,
+      generation: generation,
+      remainingCorrections: remainingCorrections,
+    );
+  }
+
+  void _performJumpStep({
+    required int target,
+    required int generation,
+    required int remainingCorrections,
+  }) {
+    if (!mounted ||
+        generation != _jumpGeneration ||
+        !_scrollController.hasClients ||
+        widget.images.isEmpty) {
+      return;
+    }
+    final screenWidth = MediaQuery.of(context).size.width;
+    final desired = _offsetForPage(target, screenWidth);
+    final maxExtent = _scrollController.position.maxScrollExtent;
+    final clamped = desired.clamp(0.0, maxExtent > 0 ? maxExtent : desired);
+
+    _isProgrammaticJump = true;
+    try {
+      if ((_scrollController.offset - clamped).abs() > 0.5) {
+        _scrollController.jumpTo(clamped);
+      }
+    } finally {
+      _isProgrammaticJump = false;
+    }
+    _lastKnownPage = target;
+
+    if (remainingCorrections > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            generation != _jumpGeneration ||
+            !_scrollController.hasClients ||
+            widget.images.isEmpty) {
+          return;
+        }
+        final widthNow = MediaQuery.of(context).size.width;
+        final refined = _offsetForPage(target, widthNow);
+        final maxNow = _scrollController.position.maxScrollExtent;
+        final clampedNow = refined.clamp(0.0, maxNow > 0 ? maxNow : refined);
+        if ((_scrollController.offset - clampedNow).abs() > 1.0) {
+          _performJumpStep(
+            target: target,
+            generation: generation,
+            remainingCorrections: remainingCorrections - 1,
+          );
+        }
+      });
+    }
+  }
+
   void _onScroll() {
+    if (_isProgrammaticJump) return;
     if (_scrollController.hasClients && widget.images.isNotEmpty) {
-      final viewportHeight = _scrollController.position.viewportDimension;
+      final position = _scrollController.position;
+      final viewportHeight = position.viewportDimension;
       final scrollOffset = _scrollController.offset;
+      final maxScroll = position.maxScrollExtent;
       final screenWidth = MediaQuery.of(context).size.width;
-      final estimatedImageHeight = screenWidth * 1.4;
-      final estimatedPage = (scrollOffset / estimatedImageHeight).floor();
-      final page = estimatedPage.clamp(0, widget.images.length - 1);
       final bloc = context.read<ReaderBloc>();
+
+      final page = _pageForScroll(
+        scrollOffset: scrollOffset,
+        viewportHeight: viewportHeight,
+        maxScrollExtent: maxScroll,
+        screenWidth: screenWidth,
+        isAppendingNext: bloc.state.isAppendingNext,
+      );
       final pageChanged = page != _lastKnownPage;
       if (pageChanged) {
         bloc.add(PageChanged(page));
         _lastKnownPage = page;
       }
       _prefetchWindow(page);
-      // Request translation for the page currently scrolled into view; `page`
-      // is a scroll-offset heuristic, so this only re-fires when it changes.
       if (pageChanged && bloc.state.translationEnabled) {
         bloc.add(TranslatePageRequested(pageIndex: page));
       }
 
-      final maxScroll = _scrollController.position.maxScrollExtent;
       if (scrollOffset >= maxScroll - viewportHeight * 0.5) {
-        // Guard against a false "end of chapter" while the current chapter
-        // is still progressively streaming in (e.g. HanabiManga, whose
-        // per-page decrypt is slow enough that a fast reader can genuinely
-        // catch up to the currently-loaded prefix well before the chapter
-        // is fully resolved). `maxScrollExtent` only reflects the images
-        // loaded *so far*, so without this guard, catching up to that
-        // temporary boundary was mistaken for reaching the real end of the
-        // chapter, prematurely firing AppendNextChapter and visibly
-        // disrupting the current read (observed as a jump back to page 1).
         if (!bloc.state.isProgressiveLoading &&
             !bloc.state.isAppendingNext &&
             bloc.state.canAppendNext) {
@@ -96,11 +312,18 @@ class _VerticalReaderState extends State<VerticalReader> {
   /// [ChapterCacheService] by the time the user scrolls to them.
   void _prefetchWindow(int currentPage) {
     final state = context.read<ReaderBloc>().state;
+    if (state.sourceId.isEmpty ||
+        state.mangaId.isEmpty ||
+        state.chapterId.isEmpty ||
+        !GetIt.instance.isRegistered<ChapterCacheService>()) {
+      return;
+    }
     for (int i = 1; i <= 2; i++) {
       final nextIdx = currentPage + i;
       if (nextIdx >= widget.images.length) continue;
-      if (!_prefetchedIndices.add(nextIdx)) continue; // already prefetched
       final image = widget.images[nextIdx];
+      if (image.url.isEmpty) continue;
+      if (!_prefetchedIndices.add(nextIdx)) continue;
       unawaited(
         loadAndCacheImageBytes(
           image: image,
@@ -140,17 +363,14 @@ class _VerticalReaderState extends State<VerticalReader> {
     final third = screenWidth / 3;
 
     if (x > third && x < third * 2) {
-      // Center tap: toggle controls
       context.read<ReaderBloc>().add(const ToggleControls());
     }
-    // Left/right taps do nothing in vertical mode (scroll is primary navigation)
   }
 
   Future<void> _onRefresh() {
     final completer = Completer<void>();
     final bloc = context.read<ReaderBloc>();
     bloc.add(const RefreshChapter());
-    // Listen for state change to complete the future
     late final StreamSubscription sub;
     sub = bloc.stream.listen((state) {
       if (state.status == ReaderStatus.loaded) {
@@ -158,7 +378,6 @@ class _VerticalReaderState extends State<VerticalReader> {
         sub.cancel();
       }
     });
-    // Timeout after 10 seconds
     Future.delayed(const Duration(seconds: 10), () {
       if (!completer.isCompleted) {
         completer.complete();
@@ -170,82 +389,181 @@ class _VerticalReaderState extends State<VerticalReader> {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTapUp: _onTap,
-      child: BlocBuilder<ReaderBloc, ReaderState>(
-        buildWhen: (prev, curr) =>
-            prev.isAppendingNext != curr.isAppendingNext ||
-            prev.images != curr.images ||
-            prev.pageTranslations != curr.pageTranslations,
-        builder: (context, state) {
-          return RefreshIndicator(
-            onRefresh: _onRefresh,
-            child: ListView.builder(
-              controller: _scrollController,
-              itemCount: widget.images.length + (state.isAppendingNext ? 1 : 0),
-              padding: EdgeInsets.zero,
-              itemBuilder: (context, index) {
-                // Loading indicator at the bottom
-                if (index >= widget.images.length) {
-                  return const Padding(
-                    padding: EdgeInsets.all(32.0),
-                    child: Center(child: CircularProgressIndicator()),
-                  );
-                }
-                final info =
-                    state.pageTranslations[index] ?? PageTranslationInfo.idle;
-                return SizedBox(
-                  width: double.infinity,
-                  child: Stack(
-                    children: [
-                      MangaImage(
-                        image: widget.images[index],
-                        fit: BoxFit.fitWidth,
-                        disableGesture: true,
-                        sourceId: state.sourceId,
-                        mangaId: state.mangaId,
-                        chapterId: state.chapterId,
-                        imageIndex: index,
-                      ),
-                      if (info.status == PageTranslationStatus.done &&
-                          info.translation != null &&
-                          info.imageSize != null)
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: CustomPaint(
-                              painter: ReaderTranslationOverlayPainter(
-                                imageSize: info.imageSize!,
-                                regions: info.translation!.regions,
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (info.status == PageTranslationStatus.loading)
-                        const Positioned(
-                          top: 8,
-                          right: 8,
-                          child: TranslationBadge.loading(),
-                        ),
-                      if (info.status == PageTranslationStatus.error)
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: TranslationBadge.error(
-                            onTap: () => _showTranslationError(
-                              context,
-                              index,
-                              info.errorMessage,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          );
+    final cacheExtent = MediaQuery.of(context).size.height * 2.5;
+    return MultiBlocListener(
+      listeners: [
+        BlocListener<ReaderBloc, ReaderState>(
+          listenWhen: (prev, curr) =>
+              curr.seekPage != null && prev.seekPage != curr.seekPage,
+          listener: (context, state) {
+            final seekTarget = state.seekPage;
+            if (seekTarget == null) return;
+            final bloc = context.read<ReaderBloc>();
+            if (widget.images.isNotEmpty && _scrollController.hasClients) {
+              final clamped = seekTarget.clamp(0, widget.images.length - 1);
+              _jumpToPage(clamped);
+              _prefetchWindow(clamped);
+              if (state.translationEnabled) {
+                bloc.add(TranslatePageRequested(pageIndex: clamped));
+              }
+            }
+            bloc.add(const ClearSeek());
+          },
+        ),
+        BlocListener<ReaderBloc, ReaderState>(
+          listenWhen: (prev, curr) =>
+              prev.translationEnabled != curr.translationEnabled &&
+              curr.translationEnabled,
+          listener: (context, state) {
+            if (widget.images.isEmpty) return;
+            final page = state.currentPage.clamp(0, widget.images.length - 1);
+            final bloc = context.read<ReaderBloc>();
+            bloc.add(TranslatePageRequested(pageIndex: page));
+            if (page + 1 < widget.images.length) {
+              bloc.add(TranslatePageRequested(pageIndex: page + 1));
+            }
+          },
+        ),
+      ],
+      child: NotificationListener<ScrollStartNotification>(
+        onNotification: (notification) {
+          if (notification.dragDetails != null) {
+            // User initiated manual drag: cancel any pending programmatic
+            // jump refinements so we never fight user scrolling.
+            _jumpGeneration++;
+          }
+          return false;
         },
+        child: GestureDetector(
+          onTapUp: _onTap,
+          child: BlocBuilder<ReaderBloc, ReaderState>(
+            buildWhen: (prev, curr) =>
+                prev.isAppendingNext != curr.isAppendingNext ||
+                prev.images != curr.images ||
+                prev.translationEnabled != curr.translationEnabled ||
+                prev.pageTranslations != curr.pageTranslations,
+            builder: (context, state) {
+              return RefreshIndicator(
+                onRefresh: _onRefresh,
+                child: ListView.builder(
+                  controller: _scrollController,
+                  cacheExtent: cacheExtent,
+                  itemCount:
+                      widget.images.length + (state.isAppendingNext ? 1 : 0),
+                  padding: EdgeInsets.zero,
+                  itemBuilder: (context, index) {
+                    if (index >= widget.images.length) {
+                      return const Padding(
+                        padding: EdgeInsets.all(32.0),
+                        child: Center(child: CircularProgressIndicator()),
+                      );
+                    }
+                    final info = state.pageTranslations[index] ??
+                        PageTranslationInfo.idle;
+                    final showTranslation = state.translationEnabled;
+                    return _HeightReporter(
+                      onHeightChanged: (height) {
+                        _itemHeights[index] = height;
+                      },
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: Stack(
+                          children: [
+                            MangaImage(
+                              image: widget.images[index],
+                              fit: BoxFit.fitWidth,
+                              disableGesture: true,
+                              sourceId: state.sourceId,
+                              mangaId: state.mangaId,
+                              chapterId: state.chapterId,
+                              imageIndex: index,
+                            ),
+                            if (showTranslation &&
+                                info.status == PageTranslationStatus.done &&
+                                info.translation != null &&
+                                info.imageSize != null)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: ReaderTranslationOverlayPainter(
+                                      imageSize: info.imageSize!,
+                                      regions: info.translation!.regions,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (showTranslation &&
+                                info.status == PageTranslationStatus.loading)
+                              const Positioned(
+                                top: 8,
+                                right: 8,
+                                child: TranslationBadge.loading(),
+                              ),
+                            if (showTranslation &&
+                                info.status == PageTranslationStatus.error)
+                              Positioned(
+                                top: 8,
+                                right: 8,
+                                child: TranslationBadge.error(
+                                  onTap: () => _showTranslationError(
+                                    context,
+                                    index,
+                                    info.errorMessage,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
+  }
+}
+
+/// Reports its child's laid-out height whenever layout produces a new non-zero
+/// height, without triggering extra widget rebuilds.
+class _HeightReporter extends SingleChildRenderObjectWidget {
+  final ValueChanged<double> onHeightChanged;
+
+  const _HeightReporter({
+    required this.onHeightChanged,
+    required super.child,
+  });
+
+  @override
+  RenderObject createRenderObject(BuildContext context) {
+    return _RenderHeightReporter(onHeightChanged);
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderHeightReporter renderObject,
+  ) {
+    renderObject.onHeightChanged = onHeightChanged;
+  }
+}
+
+class _RenderHeightReporter extends RenderProxyBox {
+  ValueChanged<double> onHeightChanged;
+  double? _lastHeight;
+
+  _RenderHeightReporter(this.onHeightChanged);
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    final newHeight = size.height;
+    if (newHeight > 0 && _lastHeight != newHeight) {
+      _lastHeight = newHeight;
+      onHeightChanged(newHeight);
+    }
   }
 }

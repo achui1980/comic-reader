@@ -30,6 +30,7 @@ class ReaderScreen extends StatefulWidget {
   final int initialPage;
   final String mangaTitle;
   final String coverUrl;
+  final ReaderBloc? bloc;
 
   const ReaderScreen({
     super.key,
@@ -40,36 +41,148 @@ class ReaderScreen extends StatefulWidget {
     this.initialPage = 0,
     this.mangaTitle = '',
     this.coverUrl = '',
+    this.bloc,
   });
 
   @override
   State<ReaderScreen> createState() => _ReaderScreenState();
 }
 
+/// Handles keyboard shortcuts and mobile volume-key page turning for the reader.
+@visibleForTesting
+KeyEventResult handleReaderKeyEvent({
+  required BuildContext context,
+  required ReaderBloc bloc,
+  required ReaderState state,
+  required KeyEvent event,
+}) {
+  final primaryWidget = FocusManager.instance.primaryFocus?.context?.widget;
+  if (primaryWidget is EditableText) {
+    return KeyEventResult.ignored;
+  }
+
+  final key = event.logicalKey;
+
+  // Mobile volume key page turning
+  if (key == LogicalKeyboardKey.audioVolumeDown ||
+      key == LogicalKeyboardKey.audioVolumeUp) {
+    if (!state.volumeKeyTurn) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      final delta = key == LogicalKeyboardKey.audioVolumeDown ? 1 : -1;
+      _turnPageOrChapter(bloc, state, delta);
+    }
+    // Consume KeyUpEvent as well when volumeKeyTurn is enabled so the system
+    // volume HUD / sound is suppressed.
+    return KeyEventResult.handled;
+  }
+
+  // Escape hides controls if open, otherwise exits the reader
+  if (key == LogicalKeyboardKey.escape) {
+    if (event is KeyDownEvent) {
+      if (state.showControls) {
+        bloc.add(const HideControls());
+      } else {
+        Navigator.of(context).maybePop();
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+    return KeyEventResult.ignored;
+  }
+
+  if (HardwareKeyboard.instance.isControlPressed ||
+      HardwareKeyboard.instance.isMetaPressed ||
+      HardwareKeyboard.instance.isAltPressed) {
+    return KeyEventResult.ignored;
+  }
+
+  final isHorizontalRtl = state.layoutMode == LayoutMode.horizontal &&
+      state.direction == ReadingDirection.rtl;
+
+  int? delta;
+  if (key == LogicalKeyboardKey.pageDown ||
+      key == LogicalKeyboardKey.space ||
+      key == LogicalKeyboardKey.arrowDown) {
+    delta = 1;
+  } else if (key == LogicalKeyboardKey.pageUp ||
+      key == LogicalKeyboardKey.arrowUp) {
+    delta = -1;
+  } else if (key == LogicalKeyboardKey.arrowRight) {
+    delta = isHorizontalRtl ? -1 : 1;
+  } else if (key == LogicalKeyboardKey.arrowLeft) {
+    delta = isHorizontalRtl ? 1 : -1;
+  }
+
+  if (delta == null) {
+    return KeyEventResult.ignored;
+  }
+
+  return _turnPageOrChapter(bloc, state, delta);
+}
+
+KeyEventResult _turnPageOrChapter(
+  ReaderBloc bloc,
+  ReaderState state,
+  int delta,
+) {
+  if (state.status != ReaderStatus.loaded || state.images.isEmpty) {
+    return KeyEventResult.ignored;
+  }
+
+  final target = state.currentPage + delta;
+  if (target >= 0 && target < state.images.length) {
+    bloc.add(SeekToPage(target));
+    bloc.add(PageChanged(target));
+    return KeyEventResult.handled;
+  }
+
+  if (delta > 0 && state.hasNextChapter) {
+    bloc.add(const LoadNextChapter());
+    return KeyEventResult.handled;
+  }
+
+  if (delta < 0 && state.hasPreviousChapter) {
+    bloc.add(const LoadPreviousChapter());
+    return KeyEventResult.handled;
+  }
+
+  return KeyEventResult.handled;
+}
+
 class _ReaderScreenState extends State<ReaderScreen> {
   late final ReaderBloc _bloc;
+  late final bool _ownsBloc;
+  final FocusNode _focusNode = FocusNode(debugLabel: 'ReaderScreenFocus');
 
   @override
   void initState() {
     super.initState();
-    _bloc = ReaderBloc(
-      repository: GetIt.instance<MangaRepository>(),
-      readingHistoryStore: GetIt.instance<ReadingHistoryStore>(),
-      settingsStore: GetIt.instance<SettingsStore>(),
-    );
-    // Cast chapter list items to ChapterItem
-    final chapters = widget.chapterList
-        .whereType<ChapterItem>()
-        .toList();
-    _bloc.add(LoadChapter(
-      sourceId: widget.sourceId,
-      mangaId: widget.mangaId,
-      chapterId: widget.chapterId,
-      chapterList: chapters,
-      initialPage: widget.initialPage,
-      mangaTitle: widget.mangaTitle,
-      coverUrl: widget.coverUrl,
-    ));
+    _ownsBloc = widget.bloc == null;
+    if (widget.bloc != null) {
+      _bloc = widget.bloc!;
+    } else {
+      _bloc = ReaderBloc(
+        repository: GetIt.instance<MangaRepository>(),
+        readingHistoryStore: GetIt.instance<ReadingHistoryStore>(),
+        settingsStore: GetIt.instance<SettingsStore>(),
+      );
+      // Cast chapter list items to ChapterItem
+      final chapters = widget.chapterList.whereType<ChapterItem>().toList();
+      _bloc.add(LoadChapter(
+        sourceId: widget.sourceId,
+        mangaId: widget.mangaId,
+        chapterId: widget.chapterId,
+        chapterList: chapters,
+        initialPage: widget.initialPage,
+        mangaTitle: widget.mangaTitle,
+        coverUrl: widget.coverUrl,
+      ));
+    }
     _enterImmersiveMode();
     _applyWakelock();
   }
@@ -98,9 +211,12 @@ class _ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    _focusNode.dispose();
     _releaseWakelock();
     _exitImmersiveMode();
-    _bloc.close();
+    if (_ownsBloc) {
+      _bloc.close();
+    }
     super.dispose();
   }
 
@@ -123,23 +239,34 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget build(BuildContext context) {
     return BlocProvider.value(
       value: _bloc,
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: BlocBuilder<ReaderBloc, ReaderState>(
-          builder: (context, state) {
-            return Stack(
-              children: [
-                // Main reader content
-                _buildReaderContent(state),
-                // Persistent page indicator (always visible)
-                if (state.status == ReaderStatus.loaded && state.showPageNumber)
-                  _buildPageIndicator(state),
-                // Controls overlay (animated)
-                _buildControlsOverlay(state),
-              ],
-            );
-          },
-        ),
+      child: BlocBuilder<ReaderBloc, ReaderState>(
+        builder: (context, state) {
+          return Focus(
+            focusNode: _focusNode,
+            autofocus: true,
+            onKeyEvent: (node, event) => handleReaderKeyEvent(
+              context: context,
+              bloc: _bloc,
+              state: state,
+              event: event,
+            ),
+            child: Scaffold(
+              backgroundColor: Colors.black,
+              body: Stack(
+                children: [
+                  // Main reader content
+                  _buildReaderContent(state),
+                  // Persistent page indicator (always visible)
+                  if (state.status == ReaderStatus.loaded &&
+                      state.showPageNumber)
+                    _buildPageIndicator(state),
+                  // Controls overlay (animated)
+                  _buildControlsOverlay(state),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

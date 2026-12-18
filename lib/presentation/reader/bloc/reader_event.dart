@@ -93,6 +93,12 @@ class SeekToPage extends ReaderEvent {
   List<Object?> get props => [page];
 }
 
+/// Clears a pending [ReaderState.seekPage] once the active reader widget has
+/// jumped/animated to that page.
+class ClearSeek extends ReaderEvent {
+  const ClearSeek();
+}
+
 /// Start auto page-turn at a given interval
 class StartAutoPageTurn extends ReaderEvent {
   final int intervalSeconds;

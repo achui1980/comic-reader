@@ -100,10 +100,9 @@ class _TopBar extends StatelessWidget {
           ),
           // Translation toggle: hidden unless the global feature toggle
           // (settings → 漫画翻译) is on, since the feature needs a ~460MB
-          // model download and a user-supplied AI key. Also vertical-reader
-          // only (see reader_state.dart LayoutMode doc), so hide the button
-          // entirely in horizontal mode to avoid wasted translation calls.
-          if (translationFeatureEnabled && layoutMode == LayoutMode.vertical)
+          // model download and a user-supplied AI key. Available in both
+          // vertical and horizontal reader modes.
+          if (translationFeatureEnabled)
             IconButton(
               icon: Icon(
                 translationEnabled ? Icons.translate : Icons.translate_outlined,

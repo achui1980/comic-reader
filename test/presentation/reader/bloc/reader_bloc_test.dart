@@ -74,6 +74,9 @@ void main() {
     when(
       () => readingHistoryStore.addHistory(any()),
     ).thenAnswer((_) async {});
+    when(
+      () => readingHistoryStore.flush(),
+    ).thenAnswer((_) async {});
   });
 
   tearDown(() {
@@ -880,6 +883,351 @@ void main() {
               any(),
               any(),
             ));
+      },
+    );
+
+    blocTest<ReaderBloc, ReaderState>(
+      'extracts image dimensions via header parser without full decode',
+      build: () {
+        when(() => translationPipeline.translatePage(
+              'copy',
+              'manga',
+              'c1',
+              0,
+              any(),
+            )).thenAnswer((_) async => samplePageTranslation);
+        return buildBlocWithTranslation();
+      },
+      seed: seedState,
+      act: (bloc) => bloc.add(const TranslateChapterToggled(enabled: true)),
+      wait: const Duration(milliseconds: 30),
+      verify: (bloc) {
+        final info = bloc.state.pageTranslations[0];
+        expect(info?.status, PageTranslationStatus.done);
+        expect(info?.imageSize?.width, 1.0);
+        expect(info?.imageSize?.height, 1.0);
+      },
+    );
+  });
+
+  group('Deferred markChapterRead & close flush', () {
+    List<ChapterImage> makePages(int count) =>
+        List.generate(count, (i) => ChapterImage(url: 'https://img/$i.jpg'));
+
+    blocTest<ReaderBloc, ReaderState>(
+      'does NOT mark multi-page chapter as read when opened at page 0',
+      build: () {
+        when(() => repository.getChapterStream('copy', 'manga', 'c1', 1))
+            .thenAnswer((_) => Stream.value(
+                  ChapterResult(
+                    chapter: Chapter(
+                      id: 'c1',
+                      mangaId: 'manga',
+                      title: 'Ch 1',
+                      images: makePages(10),
+                    ),
+                  ),
+                ));
+        return buildBloc();
+      },
+      act: (bloc) => bloc.add(const LoadChapter(
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c1',
+        initialPage: 0,
+      )),
+      wait: const Duration(milliseconds: 30),
+      verify: (_) {
+        verifyNever(() => readingHistoryStore.markChapterRead(any(), any(), any()));
+        verify(() => readingHistoryStore.addHistory(any())).called(1);
+      },
+    );
+
+    blocTest<ReaderBloc, ReaderState>(
+      'marks single-page chapter as read immediately on load completion',
+      build: () {
+        when(() => repository.getChapterStream('copy', 'manga', 'c1', 1))
+            .thenAnswer((_) => Stream.value(
+                  ChapterResult(
+                    chapter: Chapter(
+                      id: 'c1',
+                      mangaId: 'manga',
+                      title: 'Ch 1',
+                      images: makePages(1),
+                    ),
+                  ),
+                ));
+        return buildBloc();
+      },
+      act: (bloc) => bloc.add(const LoadChapter(
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c1',
+        initialPage: 0,
+      )),
+      wait: const Duration(milliseconds: 30),
+      verify: (_) {
+        verify(() => readingHistoryStore.markChapterRead('copy', 'manga', 'c1'))
+            .called(1);
+      },
+    );
+
+    blocTest<ReaderBloc, ReaderState>(
+      'marks chapter read immediately when initialPage is already the last page',
+      build: () {
+        when(() => repository.getChapterStream('copy', 'manga', 'c1', 1))
+            .thenAnswer((_) => Stream.value(
+                  ChapterResult(
+                    chapter: Chapter(
+                      id: 'c1',
+                      mangaId: 'manga',
+                      title: 'Ch 1',
+                      images: makePages(10),
+                    ),
+                  ),
+                ));
+        return buildBloc();
+      },
+      act: (bloc) => bloc.add(const LoadChapter(
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c1',
+        initialPage: 9,
+      )),
+      wait: const Duration(milliseconds: 30),
+      verify: (_) {
+        verify(() => readingHistoryStore.markChapterRead('copy', 'manga', 'c1'))
+            .called(1);
+      },
+    );
+
+    blocTest<ReaderBloc, ReaderState>(
+      'marks chapter read once when reaching 80% / last 2 pages and deduplicates',
+      build: buildBloc,
+      seed: () => ReaderState(
+        status: ReaderStatus.loaded,
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c1',
+        images: makePages(10),
+        totalPages: 10,
+      ),
+      act: (bloc) async {
+        bloc.add(const PageChanged(1));
+        bloc.add(const PageChanged(6)); // 7/10 = 70% -> still unread
+        await Future.delayed(const Duration(milliseconds: 5));
+        verifyNever(
+          () => readingHistoryStore.markChapterRead(any(), any(), any()),
+        );
+
+        bloc.add(const PageChanged(7)); // 8/10 = 80% -> marked read!
+        bloc.add(const PageChanged(8)); // last 2 pages -> deduplicated
+        bloc.add(const PageChanged(9)); // last page -> deduplicated
+      },
+      wait: const Duration(milliseconds: 20),
+      verify: (_) {
+        verify(() => readingHistoryStore.markChapterRead('copy', 'manga', 'c1'))
+            .called(1);
+      },
+    );
+
+    test('close() flushes ReadingHistoryStore before completing', () async {
+      final bloc = buildBloc();
+      await Future.delayed(const Duration(milliseconds: 10));
+      await bloc.close();
+      verify(() => readingHistoryStore.flush()).called(1);
+    });
+  });
+
+  group('Bounded PrefetchNextChapter & volumeKeyTurn / ClearSeek', () {
+    const chapterOne = ChapterItem(id: 'c1', mangaId: 'manga', title: 'Ch 1');
+    const chapterTwo = ChapterItem(id: 'c2', mangaId: 'manga', title: 'Ch 2');
+    const chapterThree = ChapterItem(id: 'c3', mangaId: 'manga', title: 'Ch 3');
+
+    test('caps prefetch to 5 images with max concurrency of 2', () async {
+      final nextImages = List.generate(
+        12,
+        (i) => ChapterImage(url: 'https://img/next_$i.jpg'),
+      );
+      when(() => repository.getChapter('copy', 'manga', 'c2', 1)).thenAnswer(
+        (_) async => ChapterResult(
+          chapter: Chapter(
+            id: 'c2',
+            mangaId: 'manga',
+            title: 'Ch 2',
+            images: nextImages,
+          ),
+        ),
+      );
+
+      int inFlight = 0;
+      int maxObservedConcurrency = 0;
+      final fetchedIndices = <int>[];
+      final gates = List.generate(12, (_) => Completer<void>());
+
+      final bloc = ReaderBloc(
+        repository: repository,
+        readingHistoryStore: readingHistoryStore,
+        settingsStore: settingsStore,
+        translationPipeline: translationPipeline,
+        loadImageBytes: ({
+          required ChapterImage image,
+          String? sourceId,
+          String? mangaId,
+          String? chapterId,
+          int? imageIndex,
+        }) async {
+          final idx = imageIndex!;
+          fetchedIndices.add(idx);
+          inFlight++;
+          if (inFlight > maxObservedConcurrency) {
+            maxObservedConcurrency = inFlight;
+          }
+          await gates[idx].future;
+          inFlight--;
+          return onePixelPng;
+        },
+      );
+
+      // Seed loaded chapter 1
+      bloc.emit(const ReaderState(
+        status: ReaderStatus.loaded,
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c1',
+        chapterList: [chapterOne, chapterTwo],
+        currentChapterIndex: 0,
+        lastLoadedChapterIndex: 0,
+      ));
+
+      bloc.add(const PrefetchNextChapter());
+      await Future.delayed(const Duration(milliseconds: 15));
+
+      // Only 2 should be in-flight initially
+      expect(inFlight, 2);
+      expect(maxObservedConcurrency, 2);
+      expect(fetchedIndices, [0, 1]);
+
+      // Release remaining up to 5
+      for (int i = 0; i < 12; i++) {
+        gates[i].complete();
+        await Future.delayed(const Duration(milliseconds: 5));
+      }
+
+      expect(fetchedIndices, [0, 1, 2, 3, 4]);
+      expect(maxObservedConcurrency, 2);
+      await bloc.close();
+    });
+
+    test('aborts remaining prefetch downloads when active chapter changes', () async {
+      final nextImages = List.generate(
+        8,
+        (i) => ChapterImage(url: 'https://img/next_$i.jpg'),
+      );
+      when(() => repository.getChapter('copy', 'manga', 'c2', 1)).thenAnswer(
+        (_) async => ChapterResult(
+          chapter: Chapter(
+            id: 'c2',
+            mangaId: 'manga',
+            title: 'Ch 2',
+            images: nextImages,
+          ),
+        ),
+      );
+      when(() => repository.getChapterStream('copy', 'manga', 'c3', 1))
+          .thenAnswer((_) => const Stream.empty());
+
+      final fetchedIndices = <int>[];
+      final firstBatchGate = Completer<void>();
+
+      final bloc = ReaderBloc(
+        repository: repository,
+        readingHistoryStore: readingHistoryStore,
+        settingsStore: settingsStore,
+        translationPipeline: translationPipeline,
+        loadImageBytes: ({
+          required ChapterImage image,
+          String? sourceId,
+          String? mangaId,
+          String? chapterId,
+          int? imageIndex,
+        }) async {
+          fetchedIndices.add(imageIndex!);
+          await firstBatchGate.future;
+          return onePixelPng;
+        },
+      );
+
+      bloc.emit(const ReaderState(
+        status: ReaderStatus.loaded,
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c1',
+        chapterList: [chapterOne, chapterTwo, chapterThree],
+        currentChapterIndex: 0,
+        lastLoadedChapterIndex: 0,
+      ));
+
+      bloc.add(const PrefetchNextChapter());
+      await Future.delayed(const Duration(milliseconds: 15));
+      expect(fetchedIndices, [0, 1]);
+
+      // Switch chapter while 0 & 1 are in-flight
+      bloc.add(const LoadChapter(
+        sourceId: 'copy',
+        mangaId: 'manga',
+        chapterId: 'c3',
+      ));
+      await Future.delayed(const Duration(milliseconds: 15));
+
+      firstBatchGate.complete();
+      await Future.delayed(const Duration(milliseconds: 15));
+
+      // Images 2, 3, 4 must NOT have been started
+      expect(fetchedIndices, [0, 1]);
+      await bloc.close();
+    });
+
+    blocTest<ReaderBloc, ReaderState>(
+      'loads volumeKeyTurn into state on LoadChapter and ClearSeek clears seekPage',
+      setUp: () {
+        when(() => settingsStore.load()).thenAnswer(
+          (_) async => const settings.AppSettings(
+            volumeKeyTurn: true,
+          ),
+        );
+        when(() => repository.getChapterStream('copy', 'manga', 'c1', 1))
+            .thenAnswer((_) => Stream.value(
+                  const ChapterResult(
+                    chapter: Chapter(
+                      id: 'c1',
+                      mangaId: 'manga',
+                      title: 'Ch 1',
+                      images: [
+                        ChapterImage(url: 'a'),
+                        ChapterImage(url: 'b'),
+                      ],
+                    ),
+                  ),
+                ));
+      },
+      build: buildBloc,
+      act: (bloc) async {
+        bloc.add(const LoadChapter(
+          sourceId: 'copy',
+          mangaId: 'manga',
+          chapterId: 'c1',
+        ));
+        await Future.delayed(const Duration(milliseconds: 20));
+        bloc.add(const SeekToPage(1));
+        await Future.delayed(const Duration(milliseconds: 5));
+        expect(bloc.state.seekPage, 1);
+        bloc.add(const ClearSeek());
+      },
+      wait: const Duration(milliseconds: 10),
+      verify: (bloc) {
+        expect(bloc.state.volumeKeyTurn, isTrue);
+        expect(bloc.state.seekPage, isNull);
       },
     );
   });

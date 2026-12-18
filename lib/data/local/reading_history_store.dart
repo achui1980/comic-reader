@@ -1,4 +1,10 @@
+import 'dart:async';
+
+import 'package:logging/logging.dart';
+
 import 'local_storage.dart';
+
+final _log = Logger('ReadingHistoryStore');
 
 /// A single entry in the reading timeline (most-recent-first).
 class HistoryEntry {
@@ -51,17 +57,74 @@ class HistoryEntry {
 /// Stores reading progress per manga chapter.
 class ReadingHistoryStore {
   final LocalStorage _storage;
+  final Duration _saveDebounceDuration;
   static const _key = 'reading_history';
   static const _timelineKey = 'reading_timeline';
   static const _maxHistory = 200;
+  static const Duration _defaultDebounceDuration = Duration(milliseconds: 650);
 
   Map<String, dynamic>? _cache;
+  Timer? _debounceTimer;
+  bool _dirty = false;
+  Future<void>? _inFlightWrite;
 
-  ReadingHistoryStore({required LocalStorage storage}) : _storage = storage;
+  ReadingHistoryStore({
+    required LocalStorage storage,
+    Duration saveDebounceDuration = _defaultDebounceDuration,
+  })  : _storage = storage,
+        _saveDebounceDuration = saveDebounceDuration;
 
   Future<Map<String, dynamic>> _getData() async {
     _cache ??= await _storage.read(_key) ?? {};
     return _cache!;
+  }
+
+  void _scheduleSave() {
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(_saveDebounceDuration, () {
+      _debounceTimer = null;
+      unawaited(
+        _triggerWrite().catchError((Object e, StackTrace stack) {
+          _log.warning('Failed to persist reading history: $e', e, stack);
+        }),
+      );
+    });
+  }
+
+  Future<void> _persistNow() async {
+    while (_dirty) {
+      _dirty = false;
+      final snapshot = Map<String, dynamic>.from(_cache ?? const {});
+      try {
+        await _storage.write(_key, snapshot);
+      } catch (e) {
+        _dirty = true;
+        rethrow;
+      }
+    }
+  }
+
+  Future<void> _triggerWrite() {
+    final prev = _inFlightWrite ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev.catchError((Object _) {}).then((_) => _persistNow());
+    _inFlightWrite = next.whenComplete(() {
+      if (identical(_inFlightWrite, next)) {
+        _inFlightWrite = null;
+      }
+    });
+    return next;
+  }
+
+  /// 立即冲刷所有挂起的防抖写盘任务并等待落盘完成。
+  Future<void> flush() async {
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
+    if (_dirty) {
+      await _triggerWrite();
+    } else if (_inFlightWrite != null) {
+      await _inFlightWrite;
+    }
   }
 
   /// Get last read chapter and page for a manga.
@@ -75,7 +138,7 @@ class ReadingHistoryStore {
     return null;
   }
 
-  /// Save reading progress.
+  /// Save reading progress (updates in-memory cache immediately and debounces disk write).
   Future<void> saveProgress(
       String sourceId, String mangaId, String chapterId, int page) async {
     final data = await _getData();
@@ -86,7 +149,8 @@ class ReadingHistoryStore {
       'timestamp': DateTime.now().toIso8601String(),
     };
     _cache = data;
-    await _storage.write(_key, data);
+    _dirty = true;
+    _scheduleSave();
   }
 
   /// Get all chapter IDs that have been read for a manga.
@@ -108,7 +172,7 @@ class ReadingHistoryStore {
     return result;
   }
 
-  /// Record that a chapter has been visited.
+  /// Record that a chapter has been visited (updates in-memory cache immediately and debounces disk write).
   Future<void> markChapterRead(String sourceId, String mangaId, String chapterId) async {
     final data = await _getData();
     final key = '${sourceId}_${mangaId}_chapters';
@@ -116,7 +180,8 @@ class ReadingHistoryStore {
     chapters.add(chapterId);
     data[key] = chapters.toList();
     _cache = data;
-    await _storage.write(_key, data);
+    _dirty = true;
+    _scheduleSave();
   }
 
   // ---- Reading timeline (most-recent-first, de-duplicated per manga) ----

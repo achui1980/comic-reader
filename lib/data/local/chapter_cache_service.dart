@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -230,9 +231,25 @@ class ChapterDownloadResult {
 class ChapterCacheService {
   static const int _maxConcurrentImagesPerChapter = 4;
   static const int _maxImageRetries = 2;
+  static const int _maxManifestCacheEntries = 20;
 
   final Dio _dio;
   final bool _forceAndroidPathForTest;
+
+  /// 章节级 `.manifest.json` 内存缓存（LRU，最多保留最近 [_maxManifestCacheEntries] 个章节），
+  /// 避免同一章数十至上百张 [MangaImage] 各自重复读盘与 `jsonDecode`。
+  final LinkedHashMap<String, Map<String, dynamic>?> _manifestCache =
+      LinkedHashMap<String, Map<String, dynamic>?>();
+  final Map<String, Future<Map<String, dynamic>?>> _manifestReadInFlight = {};
+
+  void _putManifestCache(String dir, Map<String, dynamic>? manifest) {
+    _manifestCache.remove(dir);
+    _manifestCache[dir] =
+        manifest == null ? null : Map<String, dynamic>.unmodifiable(manifest);
+    while (_manifestCache.length > _maxManifestCacheEntries) {
+      _manifestCache.remove(_manifestCache.keys.first);
+    }
+  }
 
   /// Optional override for the base cache directory, settable at runtime
   /// (e.g. by a user-facing "change download location" setting). When set,
@@ -388,14 +405,49 @@ class ChapterCacheService {
     if (kIsWeb) return null;
     final base = await _cachePath;
     final dir = _chapterDir(base, sourceId, mangaId, chapterId);
+    final pendingWrite = _manifestLocks[dir];
+    if (pendingWrite != null) {
+      await pendingWrite;
+    }
+    if (_manifestCache.containsKey(dir)) {
+      final cached = _manifestCache.remove(dir);
+      _manifestCache[dir] = cached;
+      return cached;
+    }
+    final existingRead = _manifestReadInFlight[dir];
+    if (existingRead != null) {
+      return existingRead;
+    }
+    final readFuture = _readScrambleManifestFromDisk(dir);
+    _manifestReadInFlight[dir] = readFuture;
+    try {
+      return await readFuture;
+    } finally {
+      if (identical(_manifestReadInFlight[dir], readFuture)) {
+        _manifestReadInFlight.remove(dir);
+      }
+    }
+  }
+
+  Future<Map<String, dynamic>?> _readScrambleManifestFromDisk(
+    String dir,
+  ) async {
     final file = File('$dir/$_scrambleManifestFileName');
-    if (!await file.exists()) return null;
+    if (!await file.exists()) {
+      _putManifestCache(dir, null);
+      return null;
+    }
     try {
       final decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map<String, dynamic>) {
+        _putManifestCache(dir, Map<String, dynamic>.from(decoded));
+        return _manifestCache[dir];
+      }
+      _putManifestCache(dir, null);
       return null;
     } catch (e) {
       _log.warning('Failed to parse scramble manifest at $dir: $e');
+      _putManifestCache(dir, null);
       return null;
     }
   }
@@ -412,7 +464,9 @@ class ChapterCacheService {
     await _runExclusive(dir, () async {
       final file = File('$dir/$_scrambleManifestFileName');
       Map<String, dynamic> manifest = {};
-      if (await file.exists()) {
+      if (_manifestCache.containsKey(dir) && _manifestCache[dir] != null) {
+        manifest = Map<String, dynamic>.from(_manifestCache[dir]!);
+      } else if (await file.exists()) {
         try {
           final decoded = jsonDecode(await file.readAsString());
           if (decoded is Map<String, dynamic>) manifest = decoded;
@@ -427,6 +481,8 @@ class ChapterCacheService {
       if (scrambleId != null) entry['scrambleId'] = scrambleId;
       manifest[index.toString().padLeft(4, '0')] = entry;
       await file.writeAsString(jsonEncode(manifest));
+      _putManifestCache(dir, Map<String, dynamic>.from(manifest));
+      _manifestReadInFlight.remove(dir);
     });
   }
 
@@ -718,6 +774,8 @@ class ChapterCacheService {
     if (kIsWeb) return;
     final base = await _cachePath;
     final dir = _chapterDir(base, sourceId, mangaId, chapterId);
+    _manifestCache.remove(dir);
+    _manifestReadInFlight.remove(dir);
     final directory = Directory(dir);
     if (await directory.exists()) {
       await directory.delete(recursive: true);
@@ -743,6 +801,8 @@ class ChapterCacheService {
   /// Clear all cached chapter images.
   Future<void> clearCache() async {
     if (kIsWeb) return;
+    _manifestCache.clear();
+    _manifestReadInFlight.clear();
     final base = await _cachePath;
     final directory = Directory(base);
     if (await directory.exists()) {

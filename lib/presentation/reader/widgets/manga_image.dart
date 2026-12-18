@@ -1,16 +1,22 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
 import 'package:comic_reader/core/utils/image_uri.dart';
 import 'package:comic_reader/core/utils/save_image.dart';
+import 'package:comic_reader/core/utils/scrambled_image_exporter.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
+import 'package:comic_reader/data/sources/wu55comic_decoder.dart';
+import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
+import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/widgets/manga_image_file.dart'
     if (dart.library.io) 'package:comic_reader/presentation/reader/widgets/manga_image_file_io.dart';
 import 'package:comic_reader/presentation/reader/widgets/web_direct_image.dart'
     if (dart.library.html) 'package:comic_reader/presentation/reader/widgets/web_direct_image_web.dart';
 import 'jmc_unscramble.dart';
+import 'manga_image_loader.dart';
 import 'manga_image_network_view.dart';
 import 'wu55_memory_image.dart';
 
@@ -83,9 +89,13 @@ class _MangaImageState extends State<MangaImage> {
   bool get _canCache =>
       !kIsWeb &&
       widget.sourceId != null &&
+      widget.sourceId!.isNotEmpty &&
       widget.mangaId != null &&
+      widget.mangaId!.isNotEmpty &&
       widget.chapterId != null &&
-      widget.imageIndex != null;
+      widget.chapterId!.isNotEmpty &&
+      widget.imageIndex != null &&
+      GetIt.instance.isRegistered<ChapterCacheService>();
 
   @override
   void initState() {
@@ -181,16 +191,97 @@ class _MangaImageState extends State<MangaImage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.image.decryptFailed) {
+      return _buildDecryptFailedPlaceholder(context);
+    }
+
     if (!_checkedCache) {
-      return const Center(
+      const indicator = Center(
         child: CircularProgressIndicator(strokeWidth: 2),
       );
+      if (widget.disableGesture) {
+        return SizedBox(
+          height: MediaQuery.of(context).size.width * 1.4,
+          child: indicator,
+        );
+      }
+      return indicator;
     }
 
     return GestureDetector(
       onLongPress: kIsWeb ? null : () => _showSaveDialog(context),
-      child: _buildImageContent(),
+      child: _buildImageContent(context),
     );
+  }
+
+  Widget _buildDecryptFailedPlaceholder(BuildContext context) {
+    final minHeight = widget.disableGesture
+        ? MediaQuery.of(context).size.width * 1.1
+        : 280.0;
+    return Container(
+      width: double.infinity,
+      constraints: BoxConstraints(minHeight: minHeight),
+      color: const Color(0xFF1A1A1A),
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+      alignment: Alignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.lock_reset_outlined,
+            size: 48,
+            color: Colors.white54,
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            '图片解密失败',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: 15,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            onPressed: () => _retryReloadChapter(context),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              side: const BorderSide(color: Colors.white38),
+            ),
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('重新加载本章'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _retryReloadChapter(BuildContext context) {
+    ReaderBloc? bloc;
+    try {
+      bloc = BlocProvider.of<ReaderBloc>(context, listen: false);
+    } catch (_) {
+      bloc = null;
+    }
+    if (bloc == null) return;
+    final state = bloc.state;
+    final sourceId =
+        state.sourceId.isNotEmpty ? state.sourceId : (widget.sourceId ?? '');
+    final mangaId =
+        state.mangaId.isNotEmpty ? state.mangaId : (widget.mangaId ?? '');
+    final chapterId =
+        state.chapterId.isNotEmpty ? state.chapterId : (widget.chapterId ?? '');
+    if (sourceId.isEmpty || mangaId.isEmpty || chapterId.isEmpty) return;
+
+    bloc.add(LoadChapter(
+      sourceId: sourceId,
+      mangaId: mangaId,
+      chapterId: chapterId,
+      chapterList: state.chapterList,
+      initialPage: state.currentPage,
+      mangaTitle: state.mangaTitle,
+      coverUrl: state.coverUrl,
+    ));
   }
 
   Future<void> _showSaveDialog(BuildContext context) async {
@@ -209,24 +300,73 @@ class _MangaImageState extends State<MangaImage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('正在保存...')),
       );
-      // 本地缓存命中时直接读盘，省一次网络；离线状态下也能保存。
-      // 包成 file:// URI 而不是传裸路径，是为了落到 saveImageToGallery
-      // 的 file 分支（ImageUriKind 没有「裸路径」这一类）。
-      final saveUrl = _localPath != null
-          ? Uri.file(_localPath!).toString()
-          : widget.image.url;
-      final success = await saveImageToGallery(
-        saveUrl,
-        headers: widget.image.headers,
-        responseEncoding: widget.image.responseEncoding,
-        sourceId: widget.sourceId,
-      );
+      final success = await _saveCurrentImage();
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(success ? '已保存到相册' : '保存失败')),
         );
       }
     }
+  }
+
+  Future<bool> _saveCurrentImage() async {
+    final effectiveImage = _manifestImage ?? widget.image;
+    final scramble = effectiveImage.scrambleType;
+    if (scramble == ScrambleType.jmc || scramble == ScrambleType.wu55) {
+      try {
+        Uint8List rawBytes;
+        if (_dataUriBytes != null &&
+            identical(_dataUriSource, widget.image.url)) {
+          rawBytes = _dataUriBytes!;
+        } else {
+          final loadTarget = _localPath != null
+              ? effectiveImage.copyWith(url: Uri.file(_localPath!).toString())
+              : effectiveImage;
+          rawBytes = await loadAndCacheImageBytes(
+            image: loadTarget,
+            sourceId: widget.sourceId,
+            mangaId: widget.mangaId,
+            chapterId: widget.chapterId,
+            imageIndex: widget.imageIndex,
+          );
+        }
+        final pngBytes = await unscrambleImageBytesToPng(
+          rawBytes,
+          resolveSegments: (width, height) {
+            if (scramble == ScrambleType.jmc) {
+              return calculateJmcSegments(
+                width,
+                height,
+                chapterId: widget.chapterId,
+                url: effectiveImage.url,
+                scrambleId: effectiveImage.scrambleId,
+              );
+            }
+            return Wu55ComicDecoder.getSliceCount(
+              effectiveImage.wu55BookId ?? 0,
+              effectiveImage.wu55PageNumber ?? 0,
+            );
+          },
+        );
+        return saveImageBytesToGallery(pngBytes, ext: 'png');
+      } catch (e) {
+        debugPrint('[MangaImage] Failed to unscramble image for save: $e');
+        return false;
+      }
+    }
+
+    // 本地缓存命中时直接读盘，省一次网络；离线状态下也能保存。
+    // 包成 file:// URI 而不是传裸路径，是为了落到 saveImageToGallery
+    // 的 file 分支（ImageUriKind 没有「裸路径」这一类）。
+    final saveUrl = _localPath != null
+        ? Uri.file(_localPath!).toString()
+        : widget.image.url;
+    return saveImageToGallery(
+      saveUrl,
+      headers: widget.image.headers,
+      responseEncoding: widget.image.responseEncoding,
+      sourceId: widget.sourceId,
+    );
   }
 
   /// Build image from data: URI (for pre-decoded images like wu55comic)
@@ -266,6 +406,18 @@ class _MangaImageState extends State<MangaImage> {
       return Image.memory(
         bytes,
         fit: widget.fit,
+        width: widget.disableGesture ? double.infinity : null,
+        frameBuilder: widget.disableGesture
+            ? (context, child, frame, wasSynchronouslyLoaded) {
+                if (wasSynchronouslyLoaded || frame != null) return child;
+                return SizedBox(
+                  height: MediaQuery.of(context).size.width * 1.4,
+                  child: const Center(
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                );
+              }
+            : null,
         errorBuilder: (_, error, __) => const Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -291,10 +443,10 @@ class _MangaImageState extends State<MangaImage> {
     }
   }
 
-  Widget _buildImageContent() {
+  Widget _buildImageContent(BuildContext context) {
     // Placeholder for images not yet resolved (progressive loading)
     if (widget.image.url.isEmpty) {
-      return const Center(
+      const placeholder = Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -307,6 +459,13 @@ class _MangaImageState extends State<MangaImage> {
           ],
         ),
       );
+      if (widget.disableGesture) {
+        return SizedBox(
+          height: MediaQuery.of(context).size.width * 1.4,
+          child: placeholder,
+        );
+      }
+      return placeholder;
     }
 
     // If we have a local file, load from disk (native only)

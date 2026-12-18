@@ -84,18 +84,46 @@ Future<bool> saveImageToGallery(
     // 三条分支统一在这里落 temp 文件并交给 Gal。
     // 关键：delete 只作用于这个 temp 文件 —— file:// 分支的源文件是用户的
     // 离线缓存，绝不能被这条 delete 触及，所以先拷贝而不是零拷贝直传。
-    final dir = await getTemporaryDirectory();
-    final file =
-        File('${dir.path}/save_${DateTime.now().millisecondsSinceEpoch}.$ext');
-    await file.writeAsBytes(bytes);
-    await Gal.putImage(file.path);
-    await file.delete();
-    return true;
+    return await saveImageBytesToGallery(bytes, ext: ext);
   } catch (e) {
     // 本函数唯一入口是阅读器长按菜单，原实现 `catch (_)` 吞掉一切、
     // 用户只看到「保存失败」且无任何可诊断信息。新增三条分支各有独立
     // 失败模式（FormatException / FileSystemException / Gal 拒收），必须留日志。
     _log.warning('Failed to save image to gallery ($kind): $e');
+    return false;
+  }
+}
+
+/// 将已解码/重排完成的图片字节写入临时文件并存入系统相册。
+Future<bool> saveImageBytesToGallery(
+  Uint8List bytes, {
+  String ext = 'png',
+}) async {
+  if (kIsWeb) return false;
+  if (bytes.isEmpty) {
+    _log.warning('Refusing to save empty image bytes');
+    return false;
+  }
+
+  final cleanExt = ext.startsWith('.') ? ext.substring(1) : ext;
+  final effectiveExt = cleanExt.isEmpty ? 'png' : cleanExt;
+
+  try {
+    final dir = await getTemporaryDirectory();
+    final file = File(
+      '${dir.path}/save_${DateTime.now().millisecondsSinceEpoch}.$effectiveExt',
+    );
+    await file.writeAsBytes(bytes);
+    try {
+      await Gal.putImage(file.path);
+    } finally {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    }
+    return true;
+  } catch (e) {
+    _log.warning('Failed to save image bytes to gallery: $e');
     return false;
   }
 }

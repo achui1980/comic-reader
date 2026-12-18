@@ -1,17 +1,17 @@
 import 'dart:async';
+import 'dart:collection' show Queue;
+import 'dart:ui' as ui;
+import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
+import 'package:comic_reader/core/utils/image_dimensions.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
 import 'package:comic_reader/data/local/reading_history_store.dart';
 import 'package:comic_reader/data/local/settings_store.dart' as settings;
-import 'dart:collection' show Queue;
-import 'dart:ui' show Size;
-
-import 'package:get_it/get_it.dart';
-import 'package:image/image.dart' as img;
 import 'package:comic_reader/data/translation/translation_pipeline.dart';
 import '../widgets/manga_image_loader.dart';
 import 'reader_event.dart';
@@ -20,6 +20,9 @@ import 'reader_state.dart';
 final _log = Logger('ReaderBloc');
 
 class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
+  static const int maxPrefetchImages = 5;
+  static const int prefetchConcurrency = 2;
+
   final MangaRepository _repository;
   final ReadingHistoryStore _historyStore;
   final settings.SettingsStore _settingsStore;
@@ -30,6 +33,13 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   /// we don't kick off redundant `getChapter` calls every time the user
   /// nears the end of the same chapter.
   final Set<String> _prefetchedChapterIds = {};
+
+  /// Deduplicates `markChapterRead` calls within a reading session per
+  /// `sourceId|mangaId|chapterId`.
+  final Set<String> _markedReadChapters = {};
+
+  /// Initial page requested by the latest [LoadChapter] event.
+  int _chapterInitialPage = 0;
 
   final TranslationPipeline _translationPipeline;
 
@@ -84,6 +94,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     on<AppendNextChapter>(_onAppendNextChapter);
     on<PrefetchNextChapter>(_onPrefetchNextChapter);
     on<SeekToPage>(_onSeekToPage);
+    on<ClearSeek>(_onClearSeek);
     on<StartAutoPageTurn>(_onStartAutoPageTurn);
     on<StopAutoPageTurn>(_onStopAutoPageTurn);
     on<AutoPageTick>(_onAutoPageTick);
@@ -95,8 +106,87 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     _applySettings();
   }
 
+  Future<void> _runHistoryOp(
+    String description,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } catch (e, stack) {
+      _log.warning('Failed to $description: $e', e, stack);
+    }
+  }
+
+  void _maybeMarkChapterRead(
+    String sourceId,
+    String mangaId,
+    String chapterId,
+  ) {
+    if (sourceId.isEmpty || mangaId.isEmpty || chapterId.isEmpty) return;
+    final key = '$sourceId|$mangaId|$chapterId';
+    if (!_markedReadChapters.add(key)) return;
+    unawaited(
+      _runHistoryOp(
+        'mark chapter read',
+        () => _historyStore.markChapterRead(sourceId, mangaId, chapterId),
+      ),
+    );
+  }
+
+  ({
+    String chapterId,
+    String? chapterTitle,
+    int chapterIndex,
+    int pageInChapter,
+    int chapterTotalPages,
+  }) _resolveChapterForGlobalPage(int globalPage) {
+    String chapterId = state.chapterId;
+    String? chapterTitle = state.chapterTitle;
+    int chapterIndex = state.currentChapterIndex;
+    int pageInChapter = globalPage;
+    int chapterTotalPages = state.images.length;
+
+    for (int i = state.chapterBoundaries.length - 1; i >= 0; i--) {
+      final start = state.chapterBoundaries[i].startIndex;
+      if (globalPage >= start) {
+        chapterId = state.chapterBoundaries[i].chapterId;
+        chapterTitle = state.chapterBoundaries[i].chapterTitle;
+        pageInChapter = globalPage - start;
+        final end = i + 1 < state.chapterBoundaries.length
+            ? state.chapterBoundaries[i + 1].startIndex
+            : state.images.length;
+        chapterTotalPages = end - start;
+        final idx = state.chapterList.indexWhere((c) => c.id == chapterId);
+        if (idx >= 0) chapterIndex = idx;
+        break;
+      }
+    }
+
+    return (
+      chapterId: chapterId,
+      chapterTitle: chapterTitle,
+      chapterIndex: chapterIndex,
+      pageInChapter: pageInChapter,
+      chapterTotalPages: chapterTotalPages,
+    );
+  }
+
+  void _checkAndMarkReadForProgress({
+    required String chapterId,
+    required int pageInChapter,
+    required int chapterTotalPages,
+  }) {
+    if (chapterTotalPages <= 0) return;
+    final isLastTwoPages = pageInChapter >= chapterTotalPages - 2;
+    final isPastEightyPercent = (pageInChapter + 1) / chapterTotalPages >= 0.8;
+    if (isLastTwoPages || isPastEightyPercent) {
+      _maybeMarkChapterRead(state.sourceId, state.mangaId, chapterId);
+    }
+  }
+
   void _applySettings() async {
     final s = await _settingsStore.load();
+    if (isClosed) return;
     final layoutMode = s.layoutMode == settings.LayoutMode.vertical
         ? LayoutMode.vertical
         : LayoutMode.horizontal;
@@ -111,6 +201,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       showPageNumber: s.showPageNumber,
       tapZonesInvert: s.tapZonesInvert,
       showTapZones: s.showTapZones,
+      volumeKeyTurn: s.volumeKeyTurn,
       translationFeatureEnabled: s.mangaTranslationEnabled,
     ));
 
@@ -135,8 +226,34 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   void _onAutoPageTick(AutoPageTick event, Emitter<ReaderState> emit) {
     if (state.status == ReaderStatus.loaded && state.currentPage < state.totalPages - 1) {
       final nextPage = state.currentPage + 1;
-      emit(state.copyWith(currentPage: nextPage, seekPage: nextPage));
-      _historyStore.saveProgress(state.sourceId, state.mangaId, state.chapterId, nextPage);
+      final resolved = _resolveChapterForGlobalPage(nextPage);
+      emit(state.copyWith(
+        currentPage: nextPage,
+        seekPage: nextPage,
+        chapterId: resolved.chapterId,
+        chapterTitle: resolved.chapterTitle,
+        currentChapterIndex: resolved.chapterIndex,
+      ));
+      if (state.sourceId.isNotEmpty &&
+          state.mangaId.isNotEmpty &&
+          resolved.chapterId.isNotEmpty) {
+        unawaited(
+          _runHistoryOp(
+            'save progress',
+            () => _historyStore.saveProgress(
+              state.sourceId,
+              state.mangaId,
+              resolved.chapterId,
+              resolved.pageInChapter,
+            ),
+          ),
+        );
+        _checkAndMarkReadForProgress(
+          chapterId: resolved.chapterId,
+          pageInChapter: resolved.pageInChapter,
+          chapterTotalPages: resolved.chapterTotalPages,
+        );
+      }
     } else {
       _autoPageTimer?.cancel();
       _autoPageTimer = null;
@@ -159,6 +276,10 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     _translationEpoch++;
     _translationQueue.clear();
     _translatingPage = null;
+    _markedReadChapters.clear();
+    _chapterInitialPage = event.initialPage;
+
+    final s = await _settingsStore.load();
 
     emit(state.copyWith(
       status: ReaderStatus.loading,
@@ -171,6 +292,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       showControls: false,
       isProgressiveLoading: false,
       currentPage: event.initialPage,
+      volumeKeyTurn: s.volumeKeyTurn,
       translationEnabled: false,
       pageTranslations: const {},
     ));
@@ -236,19 +358,31 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
         return;
       }
 
-      // Stream completed - mark progressive loading as done
+      // Stream completed - mark progressive loading as done.
+      // Only mark chapter as read immediately when chapter total pages <= 1
+      // or initialPage / currentPage is already at the last page.
       emit(state.copyWith(isProgressiveLoading: false));
-      _historyStore.markChapterRead(state.sourceId, state.mangaId, state.chapterId);
-      _historyStore.addHistory(HistoryEntry(
-        sourceId: state.sourceId,
-        mangaId: state.mangaId,
-        mangaTitle: state.mangaTitle,
-        coverUrl: state.coverUrl,
-        chapterId: state.chapterId,
-        chapterTitle: state.chapterTitle ?? '',
-        page: state.currentPage,
-        timestamp: DateTime.now().toIso8601String(),
-      ));
+      final total = state.images.length;
+      if (total <= 1 ||
+          _chapterInitialPage >= total - 1 ||
+          state.currentPage >= total - 1) {
+        _maybeMarkChapterRead(state.sourceId, state.mangaId, state.chapterId);
+      }
+      unawaited(
+        _runHistoryOp(
+          'add reading history',
+          () => _historyStore.addHistory(HistoryEntry(
+            sourceId: state.sourceId,
+            mangaId: state.mangaId,
+            mangaTitle: state.mangaTitle,
+            coverUrl: state.coverUrl,
+            chapterId: state.chapterId,
+            chapterTitle: state.chapterTitle ?? '',
+            page: state.currentPage,
+            timestamp: DateTime.now().toIso8601String(),
+          )),
+        ),
+      );
       return;
     }
 
@@ -274,7 +408,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
         errorMessage: null,
         chapterBoundaries: [initialBoundary],
         isAppendingNext: false,
-        isProgressiveLoading: true,
+        isProgressiveLoading: !event.isComplete,
       ));
       debugPrint('[ReaderBloc] First batch: ${event.images.length} images (progressive)');
     } else {
@@ -282,42 +416,49 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       emit(state.copyWith(
         images: event.images,
         totalPages: event.images.length,
-        isProgressiveLoading: true,
+        isProgressiveLoading: !event.isComplete,
       ));
       debugPrint('[ReaderBloc] Updated: ${event.images.where((img) => img.url.isNotEmpty).length}/${event.images.length} resolved');
+    }
+
+    if (event.isComplete) {
+      final total = event.images.length;
+      if (total <= 1 ||
+          _chapterInitialPage >= total - 1 ||
+          state.currentPage >= total - 1) {
+        _maybeMarkChapterRead(state.sourceId, state.mangaId, state.chapterId);
+      }
     }
   }
 
   void _onPageChanged(PageChanged event, Emitter<ReaderState> emit) {
-    // Find which chapter this page belongs to based on boundaries
-    String chapterId = state.chapterId;
-    String? chapterTitle = state.chapterTitle;
-    int chapterIndex = state.currentChapterIndex;
-    int pageInChapter = event.page;
-
-    for (int i = state.chapterBoundaries.length - 1; i >= 0; i--) {
-      if (event.page >= state.chapterBoundaries[i].startIndex) {
-        chapterId = state.chapterBoundaries[i].chapterId;
-        chapterTitle = state.chapterBoundaries[i].chapterTitle;
-        pageInChapter = event.page - state.chapterBoundaries[i].startIndex;
-        // Resolve chapter index from boundary's chapterId
-        final idx = state.chapterList.indexWhere((c) => c.id == chapterId);
-        if (idx >= 0) chapterIndex = idx;
-        break;
-      }
-    }
+    final resolved = _resolveChapterForGlobalPage(event.page);
 
     emit(state.copyWith(
       currentPage: event.page,
-      chapterId: chapterId,
-      chapterTitle: chapterTitle,
-      currentChapterIndex: chapterIndex,
+      seekPage: state.seekPage,
+      chapterId: resolved.chapterId,
+      chapterTitle: resolved.chapterTitle,
+      currentChapterIndex: resolved.chapterIndex,
     ));
 
-    // Save reading progress
+    // Save reading progress & check deferred read-marking threshold
     if (state.sourceId.isNotEmpty && state.mangaId.isNotEmpty) {
-      _historyStore.saveProgress(
-        state.sourceId, state.mangaId, chapterId, pageInChapter,
+      unawaited(
+        _runHistoryOp(
+          'save progress',
+          () => _historyStore.saveProgress(
+            state.sourceId,
+            state.mangaId,
+            resolved.chapterId,
+            resolved.pageInChapter,
+          ),
+        ),
+      );
+      _checkAndMarkReadForProgress(
+        chapterId: resolved.chapterId,
+        pageInChapter: resolved.pageInChapter,
+        chapterTotalPages: resolved.chapterTotalPages,
       );
     }
 
@@ -417,15 +558,17 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     }
   }
 
-  /// Silently downloads the next chapter's images into [ChapterCacheService]
-  /// (via [loadAndCacheImageBytes]) without touching `state.images` — unlike
-  /// [_onAppendNextChapter], this does not change what's currently
-  /// displayed. Guarded by [_prefetchedChapterIds] so the same chapter is
-  /// only prefetched once per bloc lifetime.
+  /// Silently downloads up to [maxPrefetchImages] of the next chapter's images
+  /// into [ChapterCacheService] with [prefetchConcurrency]-way bounded
+  /// concurrency without touching `state.images`. Stops immediately if the
+  /// bloc closes or the active chapter changes.
   Future<void> _onPrefetchNextChapter(
       PrefetchNextChapter event, Emitter<ReaderState> emit) async {
     if (!state.canAppendNext) return;
 
+    final triggerChapterId = state.chapterId;
+    final sourceId = state.sourceId;
+    final mangaId = state.mangaId;
     final nextIndex = state.lastLoadedChapterIndex + 1;
     final nextChapter = state.chapterList[nextIndex];
 
@@ -433,21 +576,38 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
 
     try {
       final result = await _repository.getChapter(
-        state.sourceId,
-        state.mangaId,
+        sourceId,
+        mangaId,
         nextChapter.id,
         1,
       );
 
-      for (var i = 0; i < result.chapter.images.length; i++) {
-        await loadAndCacheImageBytes(
-          image: result.chapter.images[i],
-          sourceId: state.sourceId,
-          mangaId: state.mangaId,
-          chapterId: nextChapter.id,
-          imageIndex: i,
-        );
+      if (isClosed || state.chapterId != triggerChapterId) return;
+
+      final images = result.chapter.images;
+      final limit = images.length < maxPrefetchImages
+          ? images.length
+          : maxPrefetchImages;
+      if (limit == 0) return;
+
+      var nextImageIndex = 0;
+      Future<void> worker() async {
+        while (!isClosed && state.chapterId == triggerChapterId) {
+          final i = nextImageIndex++;
+          if (i >= limit) break;
+          await _loadImageBytes(
+            image: images[i],
+            sourceId: sourceId,
+            mangaId: mangaId,
+            chapterId: nextChapter.id,
+            imageIndex: i,
+          );
+        }
       }
+
+      final workerCount =
+          limit < prefetchConcurrency ? limit : prefetchConcurrency;
+      await Future.wait(List.generate(workerCount, (_) => worker()));
     } catch (e, stack) {
       _log.warning('Failed to prefetch next chapter: $e', e, stack);
       // Allow a later PageChanged to retry the prefetch.
@@ -468,12 +628,40 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   }
 
   void _onSeekToPage(SeekToPage event, Emitter<ReaderState> emit) {
-    emit(state.copyWith(currentPage: event.page, seekPage: event.page));
+    final resolved = _resolveChapterForGlobalPage(event.page);
+    emit(state.copyWith(
+      currentPage: event.page,
+      seekPage: event.page,
+      chapterId: resolved.chapterId,
+      chapterTitle: resolved.chapterTitle,
+      currentChapterIndex: resolved.chapterIndex,
+    ));
     // Save progress
-    if (state.sourceId.isNotEmpty && state.mangaId.isNotEmpty && state.chapterId.isNotEmpty) {
-      _historyStore.saveProgress(
-        state.sourceId, state.mangaId, state.chapterId, event.page,
+    if (state.sourceId.isNotEmpty &&
+        state.mangaId.isNotEmpty &&
+        resolved.chapterId.isNotEmpty) {
+      unawaited(
+        _runHistoryOp(
+          'save progress',
+          () => _historyStore.saveProgress(
+            state.sourceId,
+            state.mangaId,
+            resolved.chapterId,
+            resolved.pageInChapter,
+          ),
+        ),
       );
+      _checkAndMarkReadForProgress(
+        chapterId: resolved.chapterId,
+        pageInChapter: resolved.pageInChapter,
+        chapterTotalPages: resolved.chapterTotalPages,
+      );
+    }
+  }
+
+  void _onClearSeek(ClearSeek event, Emitter<ReaderState> emit) {
+    if (state.seekPage != null) {
+      emit(state.copyWith(seekPage: null));
     }
   }
 
@@ -516,6 +704,27 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     unawaited(_drainTranslationQueue());
   }
 
+  Future<Size?> _resolveImageDimensions(Uint8List bytes) async {
+    final parsed = tryParseImageDimensions(bytes);
+    if (parsed != null) return parsed;
+    if (bytes.isEmpty) return null;
+    ui.Codec? codec;
+    ui.FrameInfo? frame;
+    try {
+      codec = await ui.instantiateImageCodec(bytes);
+      frame = await codec.getNextFrame();
+      return Size(
+        frame.image.width.toDouble(),
+        frame.image.height.toDouble(),
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      frame?.image.dispose();
+      codec?.dispose();
+    }
+  }
+
   Future<void> _drainTranslationQueue() async {
     if (_translatingPage != null || _translationQueue.isEmpty) return;
     final pageIndex = _translationQueue.removeFirst();
@@ -544,10 +753,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
         chapterId: chapterId,
         imageIndex: pageIndex,
       );
-      final decoded = img.decodeImage(bytes);
-      final imageSize = decoded != null
-          ? Size(decoded.width.toDouble(), decoded.height.toDouble())
-          : null;
+      final imageSize = await _resolveImageDimensions(bytes);
       final result = await _translationPipeline.translatePage(
         sourceId,
         mangaId,
@@ -609,9 +815,10 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   }
 
   @override
-  Future<void> close() {
+  Future<void> close() async {
     _autoPageTimer?.cancel();
-    _chapterStreamSubscription?.cancel();
+    await _chapterStreamSubscription?.cancel();
+    await _runHistoryOp('flush reading history', () => _historyStore.flush());
     return super.close();
   }
 }

@@ -87,8 +87,9 @@ class ReaderState extends Equatable {
   final bool showPageNumber;
   final bool tapZonesInvert;
   final bool showTapZones;
+  final bool volumeKeyTurn;
 
-  // --- Manga translation overlay (vertical reader only) ---
+  // --- Manga translation overlay ---
   /// 漫画翻译功能总开关（AppSettings.mangaTranslationEnabled 的镜像）。
   /// 由 ReaderBloc 构造时读一次，决定顶栏是否渲染翻译按钮。
   final bool translationFeatureEnabled;
@@ -124,6 +125,7 @@ class ReaderState extends Equatable {
     this.showPageNumber = true,
     this.tapZonesInvert = false,
     this.showTapZones = false,
+    this.volumeKeyTurn = false,
     this.translationFeatureEnabled = false,
     this.translationEnabled = false,
     this.pageTranslations = const {},
@@ -155,6 +157,7 @@ class ReaderState extends Equatable {
     bool? showPageNumber,
     bool? tapZonesInvert,
     bool? showTapZones,
+    bool? volumeKeyTurn,
     bool? translationFeatureEnabled,
     bool? translationEnabled,
     Map<int, PageTranslationInfo>? pageTranslations,
@@ -185,6 +188,7 @@ class ReaderState extends Equatable {
       showPageNumber: showPageNumber ?? this.showPageNumber,
       tapZonesInvert: tapZonesInvert ?? this.tapZonesInvert,
       showTapZones: showTapZones ?? this.showTapZones,
+      volumeKeyTurn: volumeKeyTurn ?? this.volumeKeyTurn,
       translationFeatureEnabled:
           translationFeatureEnabled ?? this.translationFeatureEnabled,
       translationEnabled: translationEnabled ?? this.translationEnabled,
@@ -245,6 +249,7 @@ class ReaderState extends Equatable {
         showPageNumber,
         tapZonesInvert,
         showTapZones,
+        volumeKeyTurn,
         translationFeatureEnabled,
         translationEnabled,
         pageTranslations,
