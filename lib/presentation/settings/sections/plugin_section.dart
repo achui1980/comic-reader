@@ -4,11 +4,13 @@ import 'package:get_it/get_it.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:comic_reader/app/router/routes.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/presentation/common/login_dialog.dart';
 import '../bloc/settings_cubit.dart';
 import '../bloc/settings_state.dart';
 import 'section_widgets.dart';
+import 'source_network_dialog.dart';
 
 /// "插件管理" section (was `_SettingsView._buildPluginSection`).
 class PluginSection extends StatelessWidget {
@@ -16,29 +18,72 @@ class PluginSection extends StatelessWidget {
 
   final SettingsState state;
 
+  List<String> _buildStatusBadges(SourceNetworkConfig config) {
+    final badges = <String>[];
+    switch (config.proxyMode) {
+      case SourceProxyMode.followGlobal:
+        break;
+      case SourceProxyMode.direct:
+        badges.add('直连');
+      case SourceProxyMode.useGlobalProxy:
+        badges.add('全局代理');
+      case SourceProxyMode.customProxy:
+        badges.add(
+          config.customProxy.isNotEmpty
+              ? '代理 ${config.customProxy}'
+              : '自定义代理',
+        );
+    }
+    if (config.customBaseUrl.trim().isNotEmpty) {
+      badges.add('自定义域名');
+    }
+    return badges;
+  }
+
   @override
   Widget build(BuildContext context) {
     final cubit = context.read<SettingsCubit>();
+    final colorScheme = Theme.of(context).colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         buildSettingsSectionHeader('插件管理'),
         ...state.visiblePlugins.map((plugin) {
           final enabled = !state.disabledSources.contains(plugin.id);
+          final netConfig = state.networkConfigFor(plugin.id);
+          final badges = _buildStatusBadges(netConfig);
           return ListTile(
-            title: Row(
+            title: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 6,
+              runSpacing: 4,
               children: [
                 Text(plugin.name),
                 if (plugin.needsProxy)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 6),
-                    child: Icon(Icons.vpn_lock, color: Colors.blue, size: 16),
-                  ),
+                  const Icon(Icons.vpn_lock, color: Colors.blue, size: 16),
                 if (plugin.isAdult)
-                  const Padding(
-                    padding: EdgeInsets.only(left: 6),
-                    child: Icon(Icons.eighteen_up_rating,
-                        color: Colors.redAccent, size: 16),
+                  const Icon(
+                    Icons.eighteen_up_rating,
+                    color: Colors.redAccent,
+                    size: 16,
+                  ),
+                for (final badge in badges)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colorScheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      badge,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colorScheme.onSecondaryContainer,
+                      ),
+                    ),
                   ),
               ],
             ),
@@ -48,6 +93,21 @@ class PluginSection extends StatelessWidget {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                IconButton(
+                  icon: const Icon(Icons.tune, size: 20),
+                  tooltip: '网络与域名设置',
+                  onPressed: () async {
+                    final result = await showSourceNetworkDialog(
+                      context,
+                      plugin: plugin,
+                      initialConfig: netConfig,
+                      globalProxyAddress: state.proxyAddress,
+                    );
+                    if (result != null) {
+                      await cubit.setSourceNetworkConfig(plugin.id, result);
+                    }
+                  },
+                ),
                 if (plugin.href != null)
                   TextButton.icon(
                     onPressed: () => _navigateToVerify(context, plugin.id),

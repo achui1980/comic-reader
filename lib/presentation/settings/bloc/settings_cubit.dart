@@ -1,15 +1,19 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 import 'package:comic_reader/app/theme/app_theme.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/data/local/local_storage.dart';
 import 'package:comic_reader/data/local/favorites_store.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
+import 'package:comic_reader/data/remote/source_network_router.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/core/activation/activation_service.dart';
 import 'package:comic_reader/main.dart';
@@ -22,26 +26,34 @@ class SettingsCubit extends Cubit<SettingsState> {
   final LocalStorage _localStorage;
   final SourceRegistry _sourceRegistry;
   final FavoritesStore _favoritesStore;
+  final SourceNetworkRouter? _networkRouter;
+  final MyHttpOverrides? _httpOverrides;
 
   SettingsCubit({
     required SettingsStore settingsStore,
     required LocalStorage localStorage,
     required SourceRegistry sourceRegistry,
     required FavoritesStore favoritesStore,
+    SourceNetworkRouter? networkRouter,
+    MyHttpOverrides? httpOverrides,
   })  : _settingsStore = settingsStore,
         _localStorage = localStorage,
         _sourceRegistry = sourceRegistry,
         _favoritesStore = favoritesStore,
+        _networkRouter = networkRouter,
+        _httpOverrides = httpOverrides,
         super(const SettingsState());
 
   Future<void> init() async {
     final settings = await _settingsStore.load();
+    _sourceRegistry.applyNetworkConfigs(settings.sourceNetworkConfigs);
     final plugins = _sourceRegistry.all.map((s) => s.info).toList();
     emit(state.copyWith(
       settings: settings,
       plugins: plugins,
       isLoading: false,
     ));
+    _applyProxySettings(settings);
   }
 
   Future<void> setThemeMode(AppThemeMode mode) async {
@@ -237,13 +249,89 @@ class SettingsCubit extends Cubit<SettingsState> {
     _applyProxySettings(updated);
   }
 
+  Future<void> setSourceNetworkConfig(
+    String sourceId,
+    SourceNetworkConfig config,
+  ) async {
+    final normalized = SourceNetworkConfig(
+      proxyMode: config.proxyMode,
+      customProxy: config.proxyMode == SourceProxyMode.customProxy
+          ? SourceNetworkConfig.normalizeProxyAddress(config.customProxy)
+          : '',
+      customBaseUrl:
+          SourceNetworkConfig.normalizeBaseUrl(config.customBaseUrl),
+    );
+    final configs = Map<String, SourceNetworkConfig>.from(
+      state.settings.sourceNetworkConfigs,
+    );
+    if (normalized.isDefault) {
+      configs.remove(sourceId);
+    } else {
+      configs[sourceId] = normalized;
+    }
+    final updated = state.settings.copyWith(sourceNetworkConfigs: configs);
+    _sourceRegistry.applyNetworkConfigs(updated.sourceNetworkConfigs);
+    final plugins = _sourceRegistry.all.map((s) => s.info).toList();
+    emit(state.copyWith(settings: updated, plugins: plugins));
+    await _settingsStore.save(updated);
+    _applyProxySettings(updated);
+  }
+
+  Future<void> resetSourceNetworkConfig(String sourceId) async {
+    await setSourceNetworkConfig(sourceId, const SourceNetworkConfig());
+  }
+
+  SourceNetworkRouter? _resolveNetworkRouter() {
+    if (_networkRouter != null) return _networkRouter;
+    if (GetIt.instance.isRegistered<SourceNetworkRouter>()) {
+      return GetIt.instance<SourceNetworkRouter>();
+    }
+    return null;
+  }
+
+  MyHttpOverrides? _resolveHttpOverrides() {
+    if (_httpOverrides != null) return _httpOverrides;
+    if (GetIt.instance.isRegistered<MyHttpOverrides>()) {
+      return GetIt.instance<MyHttpOverrides>();
+    }
+    return null;
+  }
+
   void _applyProxySettings(AppSettings settings) {
-    if (!kIsWeb) {
-      final overrides = GetIt.instance<MyHttpOverrides>();
-      overrides.updateProxy(
-        enabled: settings.proxyEnabled,
-        address: settings.proxyAddress,
+    final router = _resolveNetworkRouter();
+    if (router != null) {
+      router.update(
+        globalProxyEnabled: settings.proxyEnabled,
+        globalProxyAddress: settings.proxyAddress,
+        sources: _sourceRegistry.all,
+        configs: settings.sourceNetworkConfigs,
       );
+    }
+    if (!kIsWeb) {
+      final overrides = _resolveHttpOverrides();
+      if (overrides != null) {
+        overrides.updateProxy(
+          enabled: settings.proxyEnabled,
+          address: settings.proxyAddress,
+        );
+        overrides.updateSourceConfigs(
+          sources: _sourceRegistry.all,
+          configs: settings.sourceNetworkConfigs,
+        );
+      }
+    } else if (router != null) {
+      unawaited(_syncWebProxyHostRules(router));
+    }
+  }
+
+  Future<void> _syncWebProxyHostRules(SourceNetworkRouter router) async {
+    try {
+      await Dio().post(
+        'http://localhost:9090/__proxy_config',
+        data: {'hostRules': router.buildWebHostRules()},
+      );
+    } catch (e) {
+      _log.warning('Failed to sync web proxy host rules: $e');
     }
   }
 }

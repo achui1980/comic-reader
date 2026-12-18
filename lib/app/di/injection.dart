@@ -120,6 +120,7 @@ void configureDependencies() {
   if (!getIt.isRegistered<SourceNetworkRouter>()) {
     getIt.registerSingleton<SourceNetworkRouter>(SourceNetworkRouter());
   }
+  final sourceNetworkRouter = getIt<SourceNetworkRouter>();
 
   // WebView-based fetcher for Cloudflare JA3-bound sources (native only;
   // no-op stub on web). Registered so it can be warmed up / disposed elsewhere.
@@ -130,7 +131,9 @@ void configureDependencies() {
   httpClient.addInterceptor(SourceInterceptor());
   httpClient.addInterceptor(CloudflareDetectorInterceptor());
   if (kIsWeb) {
-    httpClient.addInterceptor(CorsProxyInterceptor());
+    httpClient.addInterceptor(
+      CorsProxyInterceptor(router: sourceNetworkRouter),
+    );
   }
   getIt.registerSingleton<HttpClient>(httpClient);
 

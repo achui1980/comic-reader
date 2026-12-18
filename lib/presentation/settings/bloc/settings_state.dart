@@ -1,5 +1,6 @@
 import 'package:equatable/equatable.dart';
 import 'package:comic_reader/app/theme/app_theme.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 
@@ -23,6 +24,11 @@ class SettingsState extends Equatable {
   bool get proxyEnabled => settings.proxyEnabled;
   String get proxyAddress => settings.proxyAddress;
   bool get adultUnlocked => settings.adultUnlocked;
+  Map<String, SourceNetworkConfig> get sourceNetworkConfigs =>
+      settings.sourceNetworkConfigs;
+
+  SourceNetworkConfig networkConfigFor(String sourceId) =>
+      settings.sourceNetworkConfigs[sourceId] ?? const SourceNetworkConfig();
 
   /// Plugins to display in the plugin management UI. When adult content is
   /// locked, adult-flagged sources are hidden entirely instead of merely
