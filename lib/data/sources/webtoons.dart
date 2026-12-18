@@ -19,7 +19,15 @@ import 'package:comic_reader/domain/entities/plugin_info.dart';
 /// - 图片 CDN 需 Referer 头，否则 403。
 class WebtoonsSource extends MangaSource {
   static const String sourceId = 'webtoons';
-  static const String _baseUrl = 'https://www.webtoons.com/zh-hant';
+  static const String _defaultBaseUrl = 'https://www.webtoons.com/zh-hant';
+
+  String get _baseUrl {
+    final base = effectiveBaseUrl;
+    if (customBaseUrl != null && !Uri.parse(base).path.contains('/zh-hant')) {
+      return '$base/zh-hant';
+    }
+    return base;
+  }
 
   static const String _userAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
@@ -43,6 +51,15 @@ class WebtoonsSource extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'pstatic.net',
+        'webtoons.com',
+      ];
 
   @override
   bool get isAdult => true;
@@ -96,8 +113,7 @@ class WebtoonsSource extends MangaSource {
   String? _canonicalPath(dynamic document) {
     final el = document.querySelector('link[rel="canonical"]');
     final href = el?.attributes['href'] ?? '';
-    final m = RegExp(r'webtoons\.com/zh-hant/([^/?]+/[^/?]+)/list')
-        .firstMatch(href);
+    final m = RegExp(r'/zh-hant/([^/?]+/[^/?]+)/list').firstMatch(href);
     return m?.group(1);
   }
 

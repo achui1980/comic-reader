@@ -13,7 +13,9 @@ import 'package:comic_reader/domain/entities/plugin_info.dart';
 /// list/viewer URL 中的 GENRE/slug 段只是装饰，可用任意占位。
 class Dongmanmanhua extends MangaSource {
   static const String sourceId = 'dongmanmanhua';
-  static const String _baseUrl = 'https://www.dongmanmanhua.cn';
+  static const String _defaultBaseUrl = 'https://www.dongmanmanhua.cn';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   // 桌面 Chrome UA（部分企业代理会拦截移动 UA）
   static const String _userAgent =
@@ -38,6 +40,15 @@ class Dongmanmanhua extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'pstatic.net',
+        'dongmanmanhua.cn',
+      ];
 
   @override
   bool get isAdult => false;

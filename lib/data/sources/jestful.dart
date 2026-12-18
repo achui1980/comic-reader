@@ -23,7 +23,9 @@ import 'package:comic_reader/domain/entities/plugin_info.dart';
 ///   in one response, [parseChapterImagePage] is overridden.
 class Jestful extends MangaSource {
   static const String sourceId = 'jestful';
-  static const String _baseUrl = 'https://jestful.net';
+  static const String _defaultBaseUrl = 'https://jestful.net';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _mobileUserAgent =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) '
@@ -60,6 +62,12 @@ class Jestful extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['jestful.net'];
 
   @override
   bool get isAdult => true;

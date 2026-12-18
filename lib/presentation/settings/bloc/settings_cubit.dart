@@ -28,6 +28,8 @@ class SettingsCubit extends Cubit<SettingsState> {
   final FavoritesStore _favoritesStore;
   final SourceNetworkRouter? _networkRouter;
   final MyHttpOverrides? _httpOverrides;
+  final Future<void> Function(Map<String, String> hostRules)?
+      _webHostRulesSyncer;
 
   SettingsCubit({
     required SettingsStore settingsStore,
@@ -36,12 +38,14 @@ class SettingsCubit extends Cubit<SettingsState> {
     required FavoritesStore favoritesStore,
     SourceNetworkRouter? networkRouter,
     MyHttpOverrides? httpOverrides,
+    Future<void> Function(Map<String, String> hostRules)? webHostRulesSyncer,
   })  : _settingsStore = settingsStore,
         _localStorage = localStorage,
         _sourceRegistry = sourceRegistry,
         _favoritesStore = favoritesStore,
         _networkRouter = networkRouter,
         _httpOverrides = httpOverrides,
+        _webHostRulesSyncer = webHostRulesSyncer,
         super(const SettingsState());
 
   Future<void> init() async {
@@ -239,14 +243,31 @@ class SettingsCubit extends Cubit<SettingsState> {
     final updated = state.settings.copyWith(proxyEnabled: enabled);
     emit(state.copyWith(settings: updated));
     await _settingsStore.save(updated);
-    _applyProxySettings(updated);
+    await _applyProxySettings(updated);
   }
 
   Future<void> setProxyAddress(String address) async {
     final updated = state.settings.copyWith(proxyAddress: address);
     emit(state.copyWith(settings: updated));
     await _settingsStore.save(updated);
-    _applyProxySettings(updated);
+    await _applyProxySettings(updated);
+  }
+
+  /// 同步 Web 端 CORS 代理服务的上游代理地址（来自 `GET/POST /__proxy_config`）。
+  ///
+  /// 非空地址会规范化为 `host:port` 并启用全局代理；空地址则关闭全局代理，
+  /// 同时持久化设置、刷新 [SourceNetworkRouter] 并回推最新 `hostRules`。
+  Future<void> syncWebUpstreamProxy(String proxyUrl) async {
+    final normalized = SourceNetworkConfig.normalizeProxyAddress(proxyUrl);
+    final updated = normalized.isNotEmpty
+        ? state.settings.copyWith(
+            proxyEnabled: true,
+            proxyAddress: normalized,
+          )
+        : state.settings.copyWith(proxyEnabled: false);
+    emit(state.copyWith(settings: updated));
+    await _settingsStore.save(updated);
+    await _applyProxySettings(updated);
   }
 
   Future<void> setSourceNetworkConfig(
@@ -274,7 +295,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     final plugins = _sourceRegistry.all.map((s) => s.info).toList();
     emit(state.copyWith(settings: updated, plugins: plugins));
     await _settingsStore.save(updated);
-    _applyProxySettings(updated);
+    await _applyProxySettings(updated);
   }
 
   Future<void> resetSourceNetworkConfig(String sourceId) async {
@@ -297,7 +318,7 @@ class SettingsCubit extends Cubit<SettingsState> {
     return null;
   }
 
-  void _applyProxySettings(AppSettings settings) {
+  Future<void> _applyProxySettings(AppSettings settings) async {
     final router = _resolveNetworkRouter();
     if (router != null) {
       router.update(
@@ -319,16 +340,22 @@ class SettingsCubit extends Cubit<SettingsState> {
           configs: settings.sourceNetworkConfigs,
         );
       }
-    } else if (router != null) {
-      unawaited(_syncWebProxyHostRules(router));
+    }
+    if ((kIsWeb || _webHostRulesSyncer != null) && router != null) {
+      await _syncWebProxyHostRules(router);
     }
   }
 
   Future<void> _syncWebProxyHostRules(SourceNetworkRouter router) async {
+    final hostRules = router.buildWebHostRules();
+    if (_webHostRulesSyncer != null) {
+      await _webHostRulesSyncer(hostRules);
+      return;
+    }
     try {
       await Dio().post(
         'http://localhost:9090/__proxy_config',
-        data: {'hostRules': router.buildWebHostRules()},
+        data: {'hostRules': hostRules},
       );
     } catch (e) {
       _log.warning('Failed to sync web proxy host rules: $e');

@@ -210,9 +210,17 @@ class ChapterImagePipeline {
       var canLoadMore = result.canLoadMore;
       while (canLoadMore && result.nextPage != null) {
         currentPage = result.nextPage!;
-        final nextConfig = source.prepareChapterFetch(mangaId, chapterId, currentPage, extra: extra);
-        final nextResponse = await _httpClient.execute(_pipeline.mergeHeaders(nextConfig, source));
-        result = source.parseChapter(nextResponse.data, mangaId, chapterId, currentPage);
+        final pageToFetch = currentPage;
+        final nextConfig = _pipeline.mergeHeaders(
+          source.prepareChapterFetch(mangaId, chapterId, pageToFetch, extra: extra),
+          source,
+        );
+        final nextResponse = await _pipeline.executeWithFallback(
+          nextConfig,
+          source,
+          () => source.prepareChapterFetch(mangaId, chapterId, pageToFetch, extra: extra),
+        );
+        result = source.parseChapter(nextResponse.data, mangaId, chapterId, pageToFetch);
         if (result.nextExtra != null) {
           final moreUrls = jsonDecode(result.nextExtra!) as List;
           allImagePageUrls.addAll(moreUrls);
@@ -248,9 +256,16 @@ class ChapterImagePipeline {
   }) async* {
     final effectivePage = page == 1 ? source.firstPage : page;
 
-    // Phase 1: Initial fetch
-    final config = source.prepareChapterFetch(mangaId, chapterId, effectivePage, extra: extra);
-    final response = await _httpClient.execute(_pipeline.mergeHeaders(config, source));
+    // Phase 1: Initial fetch (with domain fallback, Wu55 discovery, and 401 reauth)
+    final config = _pipeline.mergeHeaders(
+      source.prepareChapterFetch(mangaId, chapterId, effectivePage, extra: extra),
+      source,
+    );
+    final response = await _pipeline.executeWithFallback(
+      config,
+      source,
+      () => source.prepareChapterFetch(mangaId, chapterId, effectivePage, extra: extra),
+    );
     var result = source.parseChapter(response.data, mangaId, chapterId, effectivePage);
 
     // Preflight: detect CF on image CDN before streaming images to reader
@@ -287,9 +302,17 @@ class ChapterImagePipeline {
       var canLoadMore = result.canLoadMore;
       while (canLoadMore && result.nextPage != null) {
         currentPage = result.nextPage!;
-        final nextConfig = source.prepareChapterFetch(mangaId, chapterId, currentPage, extra: extra);
-        final nextResponse = await _httpClient.execute(_pipeline.mergeHeaders(nextConfig, source));
-        result = source.parseChapter(nextResponse.data, mangaId, chapterId, currentPage);
+        final pageToFetch = currentPage;
+        final nextConfig = _pipeline.mergeHeaders(
+          source.prepareChapterFetch(mangaId, chapterId, pageToFetch, extra: extra),
+          source,
+        );
+        final nextResponse = await _pipeline.executeWithFallback(
+          nextConfig,
+          source,
+          () => source.prepareChapterFetch(mangaId, chapterId, pageToFetch, extra: extra),
+        );
+        result = source.parseChapter(nextResponse.data, mangaId, chapterId, pageToFetch);
         if (result.nextExtra != null) {
           final moreUrls = jsonDecode(result.nextExtra!) as List;
           allImagePageUrls.addAll(moreUrls);
@@ -377,9 +400,17 @@ class ChapterImagePipeline {
     var canLoadMore = canLoadMoreInitial;
     var nextPage = nextPageInitial;
     while (canLoadMore && nextPage != null) {
-      final nextConfig = source.prepareChapterFetch(mangaId, chapterId, nextPage, extra: extra);
-      final nextResponse = await _httpClient.execute(_pipeline.mergeHeaders(nextConfig, source));
-      final nextResult = source.parseChapter(nextResponse.data, mangaId, chapterId, nextPage);
+      final pageToFetch = nextPage;
+      final nextConfig = _pipeline.mergeHeaders(
+        source.prepareChapterFetch(mangaId, chapterId, pageToFetch, extra: extra),
+        source,
+      );
+      final nextResponse = await _pipeline.executeWithFallback(
+        nextConfig,
+        source,
+        () => source.prepareChapterFetch(mangaId, chapterId, pageToFetch, extra: extra),
+      );
+      final nextResult = source.parseChapter(nextResponse.data, mangaId, chapterId, pageToFetch);
       allImages.addAll(nextResult.chapter.images);
       canLoadMore = nextResult.canLoadMore;
       nextPage = nextResult.nextPage;

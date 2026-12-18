@@ -16,7 +16,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// so a Referer header is attached to both cover summaries and chapter images.
 class Hmjd9 extends MangaSource {
   static const String sourceId = 'hmjd9';
-  static const String _baseUrl = 'https://hmjd9.com';
+  static const String _defaultBaseUrl = 'https://hmjd9.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   @override
   String get id => sourceId;
@@ -38,6 +40,16 @@ class Hmjd9 extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'hmjd9.com',
+        'jmpic.xyz',
+        'nnpic.xyz',
+      ];
 
   @override
   List<FilterOption> get discoveryFilters => const [
@@ -214,7 +226,7 @@ class Hmjd9 extends MangaSource {
       status: status,
       latestChapter: latestChapter,
       chapters: orderedChapters,
-      headers: const {'Referer': _baseUrl},
+      headers: {'Referer': _baseUrl},
     );
   }
 
@@ -260,7 +272,7 @@ class Hmjd9 extends MangaSource {
       if (!_isCdnImageUrl(url)) continue;
       images.add(ChapterImage(
         url: _ensureAbsoluteUrl(url),
-        headers: const {'Referer': _baseUrl},
+        headers: {'Referer': _baseUrl},
       ));
     }
 
@@ -344,7 +356,7 @@ class Hmjd9 extends MangaSource {
         latestChapter: latestChapter,
         updateTime: updateTime,
         popularityText: popularityText,
-        headers: const {'Referer': _baseUrl},
+        headers: {'Referer': _baseUrl},
       ));
     }
 

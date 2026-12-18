@@ -11,7 +11,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// Data is extracted from SvelteKit SSR-embedded JSON in HTML pages.
 class HComic extends MangaSource {
   static const String sourceId = 'h_comic';
-  static const String _baseUrl = 'https://h-comic.com';
+  static const String _defaultBaseUrl = 'https://h-comic.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   /// Image CDN base mapped by comic_source field
   static const Map<String, String> _imageCdnPaths = {
@@ -40,6 +42,15 @@ class HComic extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'h-comic.com',
+        'h-comic.link',
+      ];
 
   @override
   bool get needsProxy => true;

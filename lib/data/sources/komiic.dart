@@ -7,9 +7,11 @@ import 'package:comic_reader/domain/entities/plugin_info.dart';
 
 class Komiic extends MangaSource {
   static const String sourceId = 'komiic';
-  static const String _baseUrl = 'https://komiic.com';
-  static const String _apiUrl = 'https://komiic.com/api/query';
+  static const String _defaultBaseUrl = 'https://komiic.com';
   static const int _pageSize = 30;
+
+  String get _baseUrl => effectiveBaseUrl;
+  String get _apiUrl => '$_baseUrl/api/query';
 
   static const String _userAgent =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) '
@@ -32,6 +34,12 @@ class Komiic extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['komiic.com'];
 
   @override
   bool get needsProxy => false;

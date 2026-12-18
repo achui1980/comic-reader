@@ -12,9 +12,13 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// Chapter images are served from www.twmanga.com with paginated HTML pages.
 class BaoziManga extends MangaSource {
   static const String sourceId = 'baozimh';
-  static const String _baseUrl = 'https://www.baozimh.com';
-  static const String _chapterBaseUrl = 'https://www.twmanga.com';
+  static const String _defaultBaseUrl = 'https://www.baozimh.com';
+  static const String _defaultChapterBaseUrl = 'https://www.twmanga.com';
   static const String _coverCdn = 'https://static-tw.baozimh.com/cover';
+
+  String get _baseUrl => effectiveBaseUrl;
+  String get _chapterBaseUrl =>
+      _baseUrl == _defaultBaseUrl ? _defaultChapterBaseUrl : _baseUrl;
 
   static const String _mobileUserAgent =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 15_4_1 like Mac OS X) '
@@ -37,6 +41,23 @@ class BaoziManga extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get fallbackBaseUrls => const [
+        'https://www.twmanga.com',
+        'https://cn.baozimh.com',
+      ];
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'baozicdn.com',
+        'bzcdn.net',
+        'baozimh.com',
+        'twmanga.com',
+      ];
 
   @override
   String? get userAgent => _mobileUserAgent;

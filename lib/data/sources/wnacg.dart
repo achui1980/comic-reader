@@ -8,7 +8,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// HTML-based, no auth required. Single-chapter per gallery.
 class Wnacg extends MangaSource {
   static const String sourceId = 'wnacg';
-  static const String _baseUrl = 'https://www.wnacg.com';
+  static const String _defaultBaseUrl = 'https://www.wnacg.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   @override
   String get id => sourceId;
@@ -30,6 +32,20 @@ class Wnacg extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get fallbackBaseUrls => const ['https://www.wnacg.org'];
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'wnacg.com',
+        'wnacg.org',
+        'qy0.ru',
+        'wnimg.ru',
+      ];
 
   @override
   bool get needsProxy => true;

@@ -166,6 +166,74 @@ void main() {
 
       expect(result, const SourceNetworkConfig());
     });
+
+    testWidgets(
+      'hides customBaseUrl TextField and shows read-only multi-endpoint note when !supportsCustomBaseUrl',
+      (tester) async {
+        const multiEndpointPlugin = PluginInfo(
+          id: 'hitomi',
+          name: 'Hitomi',
+          shortName: 'HT',
+          href: 'https://hitomi.la',
+          defaultBaseUrl: 'https://hitomi.la',
+          supportsCustomBaseUrl: false,
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SourceNetworkDialog(
+                plugin: multiEndpointPlugin,
+                initialConfig: SourceNetworkConfig(),
+                globalProxyAddress: '127.0.0.1:2222',
+              ),
+            ),
+          ),
+        );
+
+        expect(find.byType(TextField), findsNothing);
+        expect(
+          find.text('该数据源采用多端点架构，不支持自定义单一主域名'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'rejects custom proxy addresses containing path, query, fragment, or userInfo',
+      (tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: SourceNetworkDialog(
+                plugin: samplePlugin,
+                initialConfig: SourceNetworkConfig(
+                  proxyMode: SourceProxyMode.customProxy,
+                ),
+                globalProxyAddress: '127.0.0.1:2222',
+              ),
+            ),
+          ),
+        );
+
+        final proxyField = find.byType(TextField).first;
+        for (final badProxy in const [
+          '127.0.0.1:7890/foo',
+          '127.0.0.1:7890?x=1',
+          '127.0.0.1:7890#frag',
+          'user:pass@127.0.0.1:7890',
+        ]) {
+          await tester.enterText(proxyField, badProxy);
+          await tester.tap(find.text('保存'));
+          await tester.pumpAndSettle();
+          expect(
+            find.textContaining('代理地址格式无效'),
+            findsOneWidget,
+            reason: 'badProxy=$badProxy should be rejected',
+          );
+        }
+      },
+    );
   });
 
   group('PluginSection network badges and tune button', () {

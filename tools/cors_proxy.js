@@ -112,8 +112,12 @@ function getProxyAgent(proxyUrl) {
     const agent = new HttpsProxyAgent(normalized);
     proxyAgentCache.set(normalized, agent);
     return agent;
-  } catch (e) {
-    console.log(`[proxy] Warning: https-proxy-agent not installed. Run: npm install https-proxy-agent`);
+  } catch (err) {
+    if (err && err.code === 'MODULE_NOT_FOUND') {
+      console.warn('[proxy] Warning: https-proxy-agent not installed. Run: npm install https-proxy-agent');
+    } else {
+      console.warn(`[proxy] Warning: invalid proxy URL "${normalized}": ${err && err.message ? err.message : err}`);
+    }
     return undefined;
   }
 }
@@ -783,6 +787,7 @@ http.globalAgent.maxSockets = 50;
 
 module.exports = {
   normalizeProxyUrl,
+  getProxyAgent,
   matchHostRule,
   isDefaultBypassHost,
   resolveEffectiveProxyUrl,

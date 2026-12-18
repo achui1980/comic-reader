@@ -112,6 +112,75 @@ Future<void> _syncWebProxyHostRules(SourceNetworkRouter router) async {
   }
 }
 
+/// 初始化启动阶段的凭据恢复、网络代理与自定义域名策略，并在策略就绪后触发支持静默登录源的自动登录。
+Future<void> initializeStartupNetworkAndAuth({
+  required AuthStore authStore,
+  required SettingsStore settingsStore,
+  required SourceRegistry registry,
+  required SourceNetworkRouter networkRouter,
+  MyHttpOverrides? httpOverrides,
+  Future<bool> Function(MangaSource source) autoLogin = tryAutoLogin,
+}) async {
+  await authStore.init();
+  for (final source in registry.all) {
+    final extra = authStore.getExtra(source.id);
+    if (extra != null && extra.isNotEmpty) {
+      source.syncExtraData(extra);
+    }
+  }
+
+  // Load settings and apply BEFORE silent auto-login so customBaseUrl & proxy are active
+  final appSettings = await settingsStore.load();
+  registry.setDisabledSources(appSettings.disabledSources);
+  registry.setAdultUnlocked(appSettings.adultUnlocked);
+  registry.applyNetworkConfigs(appSettings.sourceNetworkConfigs);
+  // On macOS, a stored custom download directory was originally granted
+  // via FilePicker's NSOpenPanel, which under App Sandbox only remains
+  // writable for the process lifetime. Resolve the persisted
+  // security-scoped bookmark (see DownloadDirectoryBookmark.swift) to
+  // restore write access after a full app relaunch, preferring it over the
+  // raw stored path. Only attempted when a custom directory is actually
+  // set — if the user has reset to the platform default (downloadDirectory
+  // == null), a stale bookmark from a previously-chosen directory must
+  // never resurrect that old path.
+  if (!kIsWeb && Platform.isMacOS && appSettings.downloadDirectory != null) {
+    final resolvedBookmarkPath = await resolveDownloadDirectoryBookmark();
+    ChapterCacheService.customDownloadDirectory =
+        resolvedBookmarkPath ?? appSettings.downloadDirectory;
+  } else {
+    ChapterCacheService.customDownloadDirectory = appSettings.downloadDirectory;
+  }
+
+  // Apply global and per-source proxy settings from persisted config
+  networkRouter.update(
+    globalProxyEnabled: appSettings.proxyEnabled,
+    globalProxyAddress: appSettings.proxyAddress,
+    sources: registry.all,
+    configs: appSettings.sourceNetworkConfigs,
+  );
+  if (!kIsWeb) {
+    httpOverrides?.updateProxy(
+      enabled: appSettings.proxyEnabled,
+      address: appSettings.proxyAddress,
+    );
+    httpOverrides?.updateSourceConfigs(
+      sources: registry.all,
+      configs: appSettings.sourceNetworkConfigs,
+    );
+  } else {
+    unawaited(_syncWebProxyHostRules(networkRouter));
+  }
+
+  // Auto-login sources that support silent login (e.g. PicaComic) AFTER
+  // network router, HttpOverrides, and customBaseUrl are active.
+  for (final source in registry.all) {
+    if (source.supportsAutoLogin && !source.isAuthenticated) {
+      // Fire and forget - don't block app startup
+      unawaited(autoLogin(source));
+    }
+  }
+}
+
 void main() async {
   // Install HttpOverrides early (proxy config will be updated after settings load)
   final sourceNetworkRouter = SourceNetworkRouter();
@@ -137,68 +206,13 @@ void main() async {
   // Initialize download manager
   await GetIt.instance<DownloadManager>().init();
 
-  // Initialize auth store and restore cookies to sources
-  final authStore = GetIt.instance<AuthStore>();
-  await authStore.init();
-  final registry = GetIt.instance<SourceRegistry>();
-  for (final source in registry.all) {
-    final extra = authStore.getExtra(source.id);
-    if (extra != null && extra.isNotEmpty) {
-      source.syncExtraData(extra);
-    }
-  }
-
-  // Auto-login sources that support silent login (e.g. PicaComic) if needed.
-  for (final source in registry.all) {
-    if (source.supportsAutoLogin && !source.isAuthenticated) {
-      // Fire and forget - don't block app startup
-      tryAutoLogin(source);
-    }
-  }
-
-  // Load settings and apply
-  final settingsStore = GetIt.instance<SettingsStore>();
-  final appSettings = await settingsStore.load();
-  registry.setDisabledSources(appSettings.disabledSources);
-  registry.setAdultUnlocked(appSettings.adultUnlocked);
-  registry.applyNetworkConfigs(appSettings.sourceNetworkConfigs);
-  // On macOS, a stored custom download directory was originally granted
-  // via FilePicker's NSOpenPanel, which under App Sandbox only remains
-  // writable for the process lifetime. Resolve the persisted
-  // security-scoped bookmark (see DownloadDirectoryBookmark.swift) to
-  // restore write access after a full app relaunch, preferring it over the
-  // raw stored path. Only attempted when a custom directory is actually
-  // set — if the user has reset to the platform default (downloadDirectory
-  // == null), a stale bookmark from a previously-chosen directory must
-  // never resurrect that old path.
-  if (!kIsWeb && Platform.isMacOS && appSettings.downloadDirectory != null) {
-    final resolvedBookmarkPath = await resolveDownloadDirectoryBookmark();
-    ChapterCacheService.customDownloadDirectory =
-        resolvedBookmarkPath ?? appSettings.downloadDirectory;
-  } else {
-    ChapterCacheService.customDownloadDirectory = appSettings.downloadDirectory;
-  }
-
-  // Apply global and per-source proxy settings from persisted config
-  final networkRouter = GetIt.instance<SourceNetworkRouter>();
-  networkRouter.update(
-    globalProxyEnabled: appSettings.proxyEnabled,
-    globalProxyAddress: appSettings.proxyAddress,
-    sources: registry.all,
-    configs: appSettings.sourceNetworkConfigs,
+  await initializeStartupNetworkAndAuth(
+    authStore: GetIt.instance<AuthStore>(),
+    settingsStore: GetIt.instance<SettingsStore>(),
+    registry: GetIt.instance<SourceRegistry>(),
+    networkRouter: GetIt.instance<SourceNetworkRouter>(),
+    httpOverrides: httpOverrides,
   );
-  if (!kIsWeb) {
-    httpOverrides.updateProxy(
-      enabled: appSettings.proxyEnabled,
-      address: appSettings.proxyAddress,
-    );
-    httpOverrides.updateSourceConfigs(
-      sources: registry.all,
-      configs: appSettings.sourceNetworkConfigs,
-    );
-  } else {
-    unawaited(_syncWebProxyHostRules(networkRouter));
-  }
 
   runApp(const ComicReaderApp());
 

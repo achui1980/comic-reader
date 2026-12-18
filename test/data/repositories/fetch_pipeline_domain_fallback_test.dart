@@ -69,11 +69,42 @@ class _FallbackTestSource extends MangaSource {
   @override
   FetchConfig prepareChapterFetch(String mangaId, String chapterId, int page,
           {dynamic extra}) =>
-      buildPing();
+      FetchConfig(url: '$effectiveBaseUrl/read/$mangaId/$chapterId?p=$page');
   @override
   ChapterResult parseChapter(
-          dynamic response, String mangaId, String chapterId, int page) =>
-      throw UnimplementedError();
+      dynamic response, String mangaId, String chapterId, int page) {
+    if (chapterId == 'paged' && page == 1) {
+      return ChapterResult(
+        chapter: Chapter(
+          id: chapterId,
+          mangaId: mangaId,
+          title: 'Paged Ch',
+          images: const [ChapterImage(url: 'https://img.example.com/p1.jpg')],
+        ),
+        canLoadMore: true,
+        nextPage: 2,
+      );
+    }
+    if (chapterId == 'paged' && page == 2) {
+      return ChapterResult(
+        chapter: Chapter(
+          id: chapterId,
+          mangaId: mangaId,
+          title: 'Paged Ch',
+          images: const [ChapterImage(url: 'https://img.example.com/p2.jpg')],
+        ),
+        canLoadMore: false,
+      );
+    }
+    return ChapterResult(
+      chapter: Chapter(
+        id: chapterId,
+        mangaId: mangaId,
+        title: 'Ch $chapterId',
+        images: const [ChapterImage(url: 'https://img.example.com/ch1.jpg')],
+      ),
+    );
+  }
 }
 
 class _SingleDomainTestSource extends _FallbackTestSource {
@@ -449,32 +480,31 @@ void main() {
       expect(source.effectiveBaseUrl, 'https://d1.example.com');
     });
 
-    test('设置 customBaseUrl 后优先请求自定义域名，失败后依次回退内置域名', () async {
+    test('设置 customBaseUrl 后锁定自定义域名，失败时不擅自轮换至内置域名', () async {
       final source = _FallbackTestSource()
         ..customBaseUrl = 'https://custom.example.com';
+      expect(source.effectiveBaseUrl, 'https://custom.example.com');
+      expect(source.maxDomainRetries, 0);
+
       final client = _FakeHttpClient((config) async {
         final reqOpts = RequestOptions(path: config.url);
-        if (config.url.startsWith('https://custom.example.com')) {
-          throw DioException(
-            requestOptions: reqOpts,
-            type: DioExceptionType.connectionTimeout,
-          );
-        }
-        return Response(requestOptions: reqOpts, statusCode: 200, data: 'ok');
+        throw DioException(
+          requestOptions: reqOpts,
+          type: DioExceptionType.connectionTimeout,
+        );
       });
       final pipeline = FetchPipeline(client);
 
-      final resp = await pipeline.executeWithFallback(
-        pipeline.mergeHeaders(source.buildPing(), source),
-        source,
-        source.buildPing,
+      await expectLater(
+        () => pipeline.executeWithFallback(
+          pipeline.mergeHeaders(source.buildPing(), source),
+          source,
+          source.buildPing,
+        ),
+        throwsA(isA<DioException>()),
       );
-      expect(resp.data, 'ok');
-      expect(client.requestedUrls, [
-        'https://custom.example.com/ping',
-        'https://d1.example.com/ping',
-      ]);
-      expect(source.effectiveBaseUrl, 'https://d1.example.com');
+      expect(client.requestedUrls, ['https://custom.example.com/ping']);
+      expect(source.effectiveBaseUrl, 'https://custom.example.com');
     });
 
     test('保留 Wu55Comic 动态发布页域名发现重试逻辑，且遇到 CloudflareException 时不误触发', () async {
@@ -536,8 +566,13 @@ void main() {
       );
       expect(cfClient.requestedUrls.length, 1);
 
-      // 设置 customBaseUrl 时尊重用户锁定，不拉取发布页也不重复无效重试
+      // 设置 customBaseUrl 时真实发往用户指定域名，且失败时不拉取发布页也不重复重试
       final wu55Pinned = Wu55Comic()..customBaseUrl = 'https://pinned.wu55.org';
+      expect(wu55Pinned.baseUrl, 'https://pinned.wu55.org');
+      expect(wu55Pinned.href, 'https://pinned.wu55.org');
+      expect(wu55Pinned.cloudflareUrl, 'https://pinned.wu55.org/');
+      expect(wu55Pinned.defaultHeaders?['Referer'], 'https://pinned.wu55.org/');
+
       final pinnedClient = _FakeHttpClient((config) async {
         final reqOpts = RequestOptions(path: config.url);
         throw DioException(
@@ -557,6 +592,10 @@ void main() {
         throwsA(isA<DioException>()),
       );
       expect(pinnedClient.requestedUrls.length, 1);
+      expect(
+        pinnedClient.requestedUrls.single,
+        startsWith('https://pinned.wu55.org'),
+      );
     });
 
     test('MangaRepositoryImpl 端到端调用多域名源在主域名失败时自动回退并返回结果', () async {
@@ -586,5 +625,56 @@ void main() {
         'https://d2.example.com/ping',
       ]);
     });
+
+    test(
+      'repository.getChapterStream 在主域名 502 / 超时及分页展开时均自动回退至备用域名并产出 ChapterResult',
+      () async {
+        final source = _FallbackTestSource();
+        final registry = SourceRegistry()..register(source);
+        final client = _FakeHttpClient((config) async {
+          final reqOpts = RequestOptions(path: config.url);
+          if (config.url.startsWith('https://d1.example.com')) {
+            throw DioException(
+              requestOptions: reqOpts,
+              type: DioExceptionType.badResponse,
+              response: Response(requestOptions: reqOpts, statusCode: 502),
+            );
+          }
+          if (config.url.startsWith('https://d2.example.com') &&
+              config.url.contains('p=2')) {
+            throw DioException(
+              requestOptions: reqOpts,
+              type: DioExceptionType.connectionTimeout,
+            );
+          }
+          return Response(
+            requestOptions: reqOpts,
+            statusCode: 200,
+            data: '<html/>',
+          );
+        });
+        final repo = MangaRepositoryImpl(
+          httpClient: client,
+          sourceRegistry: registry,
+        );
+
+        final emissions =
+            await repo.getChapterStream('fb_src', 'm1', 'paged', 1).toList();
+        expect(emissions, hasLength(1));
+        expect(
+          emissions.single.chapter.images.map((i) => i.url).toList(),
+          [
+            'https://img.example.com/p1.jpg',
+            'https://img.example.com/p2.jpg',
+          ],
+        );
+        expect(client.requestedUrls, [
+          'https://d1.example.com/read/m1/paged?p=1',
+          'https://d2.example.com/read/m1/paged?p=1',
+          'https://d2.example.com/read/m1/paged?p=2',
+          'https://d3.example.com/read/m1/paged?p=2',
+        ]);
+      },
+    );
   });
 }

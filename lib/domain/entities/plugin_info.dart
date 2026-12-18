@@ -41,6 +41,7 @@ class PluginInfo extends Equatable {
   final List<String> fallbackBaseUrls;
   final String? effectiveBaseUrl;
   final String? customBaseUrl;
+  final bool supportsCustomBaseUrl;
 
   const PluginInfo({
     required this.id,
@@ -56,6 +57,7 @@ class PluginInfo extends Equatable {
     this.fallbackBaseUrls = const [],
     this.effectiveBaseUrl,
     this.customBaseUrl,
+    this.supportsCustomBaseUrl = true,
   });
 
   @override
@@ -73,5 +75,6 @@ class PluginInfo extends Equatable {
         fallbackBaseUrls,
         effectiveBaseUrl,
         customBaseUrl,
+        supportsCustomBaseUrl,
       ];
 }

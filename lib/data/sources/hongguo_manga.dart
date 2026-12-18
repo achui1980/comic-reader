@@ -36,6 +36,18 @@ class HongguoManga extends MangaSource {
   String? get href => _origin;
 
   @override
+  bool get supportsCustomBaseUrl => false;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'snssdk.com',
+        'fqnovelpic.com',
+        'byteimg.com',
+        'novelfm.com',
+        'pstatp.com',
+      ];
+
+  @override
   bool get needsProxy => true;
 
   @override

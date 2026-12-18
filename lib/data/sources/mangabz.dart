@@ -19,7 +19,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// are usable directly, but require a `Referer` header pointing at the reader URL.
 class Mangabz extends MangaSource {
   static const String sourceId = 'mangabz';
-  static const String _baseUrl = 'https://mangabz.com';
+  static const String _defaultBaseUrl = 'https://mangabz.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _mobileUA =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) '
@@ -50,6 +52,12 @@ class Mangabz extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['mangabz.com'];
 
   @override
   bool get isAdult => false;

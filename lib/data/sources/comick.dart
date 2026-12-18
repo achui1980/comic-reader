@@ -67,6 +67,18 @@ class ComicKSource extends MangaSource {
   String? get href => _siteBase;
 
   @override
+  bool get supportsCustomBaseUrl => false;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'comick.dev',
+        'comick.pictures',
+        'comick.io',
+        'mangadex.org',
+        'mangadex.network',
+      ];
+
+  @override
   bool get needsProxy => true;
 
   // ComicK 主站/API 位于 Cloudflare TLS/JA3 校验之后 —— 原生端走 WebView-fetch。

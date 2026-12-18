@@ -10,7 +10,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// Images served via AWS S3 presigned URLs behind Cloudflare protection.
 class JComic extends MangaSource {
   static const String sourceId = 'jcomic';
-  static const String _baseUrl = 'https://jcomic.net';
+  static const String _defaultBaseUrl = 'https://jcomic.net';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _userAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -43,12 +45,18 @@ class JComic extends MangaSource {
   String? get href => _baseUrl;
 
   @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['jcomic.net'];
+
+  @override
   String? get userAgent => _userAgent;
 
   @override
-  Map<String, String>? get defaultHeaders => const {
+  Map<String, String>? get defaultHeaders => {
         'User-Agent': _userAgent,
-        'Referer': 'https://jcomic.net',
+        'Referer': _baseUrl,
       };
 
   @override
@@ -79,7 +87,7 @@ class JComic extends MangaSource {
   /// them upstream; on native they are sent directly.
   Map<String, String> get _imageHeaders {
     final headers = <String, String>{
-      'Referer': 'https://jcomic.net',
+      'Referer': _baseUrl,
       'Cookie': _imageAccessCookie,
     };
     // Merge any additional cookie captured/stored for this source.

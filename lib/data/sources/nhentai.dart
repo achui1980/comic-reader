@@ -9,8 +9,10 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// All gallery images are embedded directly in the gallery page HTML.
 class NHentai extends MangaSource {
   static const String sourceId = 'nhentai';
-  static const String _baseUrl = 'https://nhentai.to';
+  static const String _defaultBaseUrl = 'https://nhentai.to';
   static const String _imageCdn = 'https://zrocdn.xyz';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   @override
   String get id => sourceId;
@@ -32,6 +34,16 @@ class NHentai extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'zrocdn.xyz',
+        'nhentai.net',
+        'nhentai.to',
+      ];
 
   @override
   bool get needsProxy => true;

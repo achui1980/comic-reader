@@ -7,8 +7,10 @@ import 'package:comic_reader/domain/entities/plugin_info.dart';
 
 class IkanManhua extends MangaSource {
   static const String sourceId = 'ikanmanhua';
-  static const String _baseUrl = 'https://ikanmanhua.org';
+  static const String _defaultBaseUrl = 'https://ikanmanhua.org';
   static const String _imageCdn = 'https://www.jjmh.cc/static/upload/book';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _mobileUserAgent =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) '
@@ -34,6 +36,15 @@ class IkanManhua extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'ikanmanhua.org',
+        'jjmh.cc',
+      ];
 
   @override
   bool get needsProxy => false;

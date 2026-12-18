@@ -20,7 +20,8 @@ import 'package:comic_reader/domain/entities/entities.dart';
 class WeebCentral extends MangaSource {
   static const String sourceId = 'weebcentral';
 
-  static const String _baseUrl = 'https://weebcentral.com';
+  static const String _defaultBaseUrl = 'https://weebcentral.com';
+  String get _baseUrl => effectiveBaseUrl;
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
@@ -49,6 +50,16 @@ class WeebCentral extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'weebcentral.com',
+        'lastation.us',
+        'compsci88.com',
+      ];
 
   @override
   String? get userAgent => _ua;
@@ -415,7 +426,7 @@ class WeebCentral extends MangaSource {
       if (url.isEmpty) continue;
       images.add(ChapterImage(
         url: url,
-        headers: const {'Referer': '$_baseUrl/'},
+        headers: {'Referer': '$_baseUrl/'},
       ));
     }
 

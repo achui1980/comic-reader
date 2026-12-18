@@ -22,7 +22,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// array of base64-encoded image URLs.
 class Manga18Club extends MangaSource {
   static const String sourceId = 'manga18';
-  static const String _baseUrl = 'https://manga18.club';
+  static const String _defaultBaseUrl = 'https://manga18.club';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -45,6 +47,12 @@ class Manga18Club extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['manga18.club'];
 
   @override
   bool get isAdult => true;

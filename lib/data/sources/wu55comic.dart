@@ -11,10 +11,11 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// Images are encrypted and require the Wu55ComicDecoder for decryption.
 class Wu55Comic extends MangaSource {
   static const String sourceId = 'wu55comic';
+  static const String _defaultBaseUrl = 'https://www.wu55comic.website';
   static const String _domainDiscoveryUrl =
       'https://bitbucket.org/h365g/55comic/raw/main/README.md';
 
-  String _baseUrl = 'https://www.wu55comic.website';
+  String _baseUrl = _defaultBaseUrl;
 
   @override
   String get id => sourceId;
@@ -35,7 +36,19 @@ class Wu55Comic extends MangaSource {
   double get score => 4.0;
 
   @override
-  String? get href => _baseUrl;
+  String? get href => baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  String get effectiveBaseUrl => baseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'wu55comic.website',
+        'sqxxov.com',
+      ];
 
   @override
   bool get needsProxy => false;
@@ -51,7 +64,7 @@ class Wu55Comic extends MangaSource {
   bool get usesWebViewFetch => true;
 
   @override
-  String? get cloudflareUrl => '$_baseUrl/';
+  String? get cloudflareUrl => '$baseUrl/';
 
   /// Cloudflare 会拒绝旧版浏览器（WebView 默认的 Safari 17 UA 会提示
   /// "Not allowed to use the browser: Safari (17.x)"）。UA 需与 WebView
@@ -73,7 +86,7 @@ class Wu55Comic extends MangaSource {
 
   @override
   Map<String, String>? get defaultHeaders => {
-        'Referer': '$_baseUrl/',
+        'Referer': '$baseUrl/',
         'User-Agent': userAgent!,
         'Accept':
             'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -125,10 +138,10 @@ class Wu55Comic extends MangaSource {
 
   // --- Base URL management ---
 
-  /// Get current base URL
-  String get baseUrl => _baseUrl;
+  /// Get current base URL (prioritizing user-configured [customBaseUrl]).
+  String get baseUrl => customBaseUrl ?? _baseUrl;
 
-  /// Set base URL (for domain update)
+  /// Set discovered base URL (for dynamic publisher domain update).
   set baseUrl(String url) {
     if (url.isNotEmpty) _baseUrl = url;
   }
@@ -169,13 +182,13 @@ class Wu55Comic extends MangaSource {
       // Return search with empty keyword as a fallback for "more" content
       // Actually, just use /index for all - it only has one page of content
       return FetchConfig(
-        url: '$_baseUrl/index',
+        url: '$baseUrl/index',
         headers: defaultHeaders,
       );
     }
 
     return FetchConfig(
-      url: '$_baseUrl/index',
+      url: '$baseUrl/index',
       headers: defaultHeaders,
     );
   }
@@ -193,7 +206,7 @@ class Wu55Comic extends MangaSource {
   FetchConfig prepareSearchFetch(
       String keyword, int page, Map<String, String> filters) {
     return FetchConfig(
-      url: '$_baseUrl/search',
+      url: '$baseUrl/search',
       queryParameters: {'keyword': keyword},
     );
   }
@@ -209,7 +222,7 @@ class Wu55Comic extends MangaSource {
 
   @override
   FetchConfig prepareMangaInfoFetch(String mangaId) {
-    return FetchConfig(url: '$_baseUrl/book/$mangaId');
+    return FetchConfig(url: '$baseUrl/book/$mangaId');
   }
 
   @override
@@ -317,7 +330,7 @@ class Wu55Comic extends MangaSource {
         '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
 
     return FetchConfig(
-      url: '$_baseUrl/free-chapter/$chapterId?t=$dateParam',
+      url: '$baseUrl/free-chapter/$chapterId?t=$dateParam',
       headers: defaultHeaders,
     );
   }

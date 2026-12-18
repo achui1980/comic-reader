@@ -80,6 +80,15 @@ class MangaDexSource extends MangaSource {
   String? get href => _siteBase;
 
   @override
+  bool get supportsCustomBaseUrl => false;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'mangadex.org',
+        'mangadex.network',
+      ];
+
+  @override
   bool get needsProxy => true;
 
   // MangaDex 位于 Cloudflare TLS/JA3 校验之后 —— 原生端走 WebView-fetch。

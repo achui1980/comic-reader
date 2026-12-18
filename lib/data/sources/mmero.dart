@@ -4,10 +4,12 @@ import 'package:comic_reader/domain/entities/entities.dart';
 
 class MmeroSource extends MangaSource {
   static const String sourceId = 'mmero';
-  static const String _baseUrl = 'https://mmero.com';
+  static const String _defaultBaseUrl = 'https://mmero.com';
   static const String _coverBaseUrl = 'https://cover.2thewash.com';
   static const String _imageBaseUrl = 'https://c2.2thewash.com';
   static const int _pageSize = 30;
+
+  String get _baseUrl => effectiveBaseUrl;
 
   @override
   String get id => sourceId;
@@ -26,6 +28,15 @@ class MmeroSource extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'mmero.com',
+        '2thewash.com',
+      ];
 
   @override
   bool get isAdult => true;

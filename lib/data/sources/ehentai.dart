@@ -11,7 +11,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// with image page URLs stored as extras for lazy resolution.
 class EHentai extends MangaSource {
   static const String sourceId = 'ehentai';
-  static const String _baseUrl = 'https://e-hentai.org';
+  static const String _defaultBaseUrl = 'https://e-hentai.org';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   @override
   String get id => sourceId;
@@ -35,6 +37,16 @@ class EHentai extends MangaSource {
   String? get href => _baseUrl;
 
   @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'ehgt.org',
+        'hath.network',
+        'e-hentai.org',
+      ];
+
+  @override
   bool get needsProxy => true;
 
   @override
@@ -44,8 +56,8 @@ class EHentai extends MangaSource {
   bool get needsCloudflare => false;
 
   @override
-  Map<String, String>? get defaultHeaders => const {
-    'Referer': 'https://e-hentai.org',
+  Map<String, String>? get defaultHeaders => {
+    'Referer': _baseUrl,
     'Cookie': 'nw=1',
   };
 

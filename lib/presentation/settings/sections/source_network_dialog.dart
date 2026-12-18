@@ -69,7 +69,11 @@ class _SourceNetworkDialogState extends State<SourceNetworkDialog> {
         uri.host.isNotEmpty &&
         uri.hasPort &&
         uri.port > 0 &&
-        uri.port <= 65535;
+        uri.port <= 65535 &&
+        uri.path.isEmpty &&
+        !uri.hasQuery &&
+        !uri.hasFragment &&
+        uri.userInfo.isEmpty;
   }
 
   void _handleSave() {
@@ -86,7 +90,9 @@ class _SourceNetworkDialogState extends State<SourceNetworkDialog> {
       }
     }
 
-    final rawBaseUrl = _customBaseUrlController.text.trim();
+    final rawBaseUrl = widget.plugin.supportsCustomBaseUrl
+        ? _customBaseUrlController.text.trim()
+        : '';
     if (rawBaseUrl.isNotEmpty &&
         !SourceNetworkConfig.isValidBaseUrl(rawBaseUrl)) {
       baseUrlError = 'URL 格式错误，请输入以 http:// 或 https:// 开头的域名';
@@ -209,28 +215,37 @@ class _SourceNetworkDialogState extends State<SourceNetworkDialog> {
                 ),
               ],
               const SizedBox(height: 16),
-              Text(
-                '自定义主域名（可选）',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.primary,
+              if (plugin.supportsCustomBaseUrl) ...[
+                Text(
+                  '自定义主域名（可选）',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _customBaseUrlController,
-                decoration: InputDecoration(
-                  hintText: plugin.defaultBaseUrl ?? 'https://example.com',
-                  helperText: '留空使用内置默认域名；故障时自动回退备用域名',
-                  errorText: _baseUrlError,
-                  border: const OutlineInputBorder(),
-                  isDense: true,
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _customBaseUrlController,
+                  decoration: InputDecoration(
+                    hintText: plugin.defaultBaseUrl ?? 'https://example.com',
+                    helperText: '留空使用内置默认域名；故障时自动回退备用域名',
+                    errorText: _baseUrlError,
+                    border: const OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  onChanged: (_) {
+                    if (_baseUrlError != null) {
+                      setState(() => _baseUrlError = null);
+                    }
+                  },
                 ),
-                onChanged: (_) {
-                  if (_baseUrlError != null) {
-                    setState(() => _baseUrlError = null);
-                  }
-                },
-              ),
+              ] else ...[
+                Text(
+                  '该数据源采用多端点架构，不支持自定义单一主域名',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
             ],
           ),
         ),

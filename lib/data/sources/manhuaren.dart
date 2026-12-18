@@ -16,7 +16,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// scrape the public SSR website instead, which needs no authentication.
 class ManhuarenSource extends MangaSource {
   static const String sourceId = 'manhuaren';
-  static const String _baseUrl = 'https://www.manhuaren.com';
+  static const String _defaultBaseUrl = 'https://www.manhuaren.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _ua =
       'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) '
@@ -40,6 +42,16 @@ class ManhuarenSource extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'cdndm5.com',
+        'dm5.com',
+        'manhuaren.com',
+      ];
 
   @override
   bool get needsProxy => true;
@@ -180,7 +192,7 @@ class ManhuarenSource extends MangaSource {
           title: title,
           coverUrl: _resolveUrl(cover),
           latestChapter: (latest != null && latest.isNotEmpty) ? latest : null,
-          headers: const {'Referer': '$_baseUrl/'},
+          headers: {'Referer': '$_baseUrl/'},
         ));
       }
       return results;
@@ -222,7 +234,7 @@ class ManhuarenSource extends MangaSource {
         title: title,
         coverUrl: _resolveUrl(cover),
         latestChapter: (latest != null && latest.isNotEmpty) ? latest : null,
-        headers: const {'Referer': '$_baseUrl/'},
+        headers: {'Referer': '$_baseUrl/'},
       ));
     }
 
@@ -316,7 +328,7 @@ class ManhuarenSource extends MangaSource {
       tags: tags,
       status: status,
       chapters: chapters,
-      headers: const {'Referer': '$_baseUrl/'},
+      headers: {'Referer': '$_baseUrl/'},
     );
   }
 

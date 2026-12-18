@@ -9,9 +9,13 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// This is a mirror/alternative domain for baozimh (包子漫画).
 class GodaManga extends MangaSource {
   static const String sourceId = 'godamanga';
-  static const String _baseUrl = 'https://appgb3.baozimh.com/baozimhapp';
+  static const String _defaultBaseUrl = 'https://appgb3.baozimh.com';
   static const String _coverCdn = 'https://s.baozicdn.com/baozimhapp/cover';
   static const String _webUrl = 'https://godamh.com';
+
+  String get _baseUrl => effectiveBaseUrl.endsWith('/baozimhapp')
+      ? effectiveBaseUrl
+      : '$effectiveBaseUrl/baozimhapp';
 
   static const String _appUserAgent = 'baozimh_android/1.0.31/gb/adset';
 
@@ -32,6 +36,17 @@ class GodaManga extends MangaSource {
 
   @override
   String? get href => _webUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'baozimh.com',
+        'baozicdn.com',
+        'bzcdn.net',
+        'godamh.com',
+      ];
 
   @override
   String? get userAgent => _appUserAgent;

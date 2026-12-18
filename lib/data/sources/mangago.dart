@@ -30,7 +30,8 @@ import 'package:comic_reader/domain/entities/entities.dart';
 class Mangago extends MangaSource {
   static const String sourceId = 'mangago';
 
-  static const String _baseUrl = 'https://www.mangago.me';
+  static const String _defaultBaseUrl = 'https://www.mangago.me';
+  String get _baseUrl => effectiveBaseUrl;
   static const String _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36';
@@ -56,6 +57,15 @@ class Mangago extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'mangago.me',
+        'mangapicgallery.com',
+      ];
 
   @override
   String? get userAgent => _ua;
@@ -599,7 +609,7 @@ class Mangago extends MangaSource {
     for (final url in _decryptImgsrcs(html)) {
       images.add(ChapterImage(
         url: url,
-        headers: const {'Referer': '$_baseUrl/'},
+        headers: {'Referer': '$_baseUrl/'},
       ));
     }
 

@@ -77,7 +77,9 @@ void _showProxyAddressDialog(BuildContext context, String currentAddress) {
 /// that the CORS proxy server will use for all outbound requests.
 /// (was `_SettingsView._ProxySettingsSection`).
 class WebProxySection extends StatefulWidget {
-  const WebProxySection({super.key});
+  const WebProxySection({super.key, this.dio});
+
+  final Dio? dio;
 
   @override
   State<WebProxySection> createState() => _WebProxySectionState();
@@ -103,9 +105,18 @@ class _WebProxySectionState extends State<WebProxySection> {
     super.dispose();
   }
 
-  Future<void> _loadCurrentProxy() async {
+  SettingsCubit? _maybeCubit() {
     try {
-      final dio = Dio();
+      return context.read<SettingsCubit>();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadCurrentProxy() async {
+    final cubit = _maybeCubit();
+    try {
+      final dio = widget.dio ?? Dio();
       final response = await dio.get(_configUrl);
       final proxy = (response.data['proxy'] as String?) ?? '';
       if (mounted) {
@@ -115,6 +126,7 @@ class _WebProxySectionState extends State<WebProxySection> {
           _loading = false;
         });
       }
+      await cubit?.syncWebUpstreamProxy(proxy);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -127,19 +139,24 @@ class _WebProxySectionState extends State<WebProxySection> {
 
   Future<void> _saveProxy() async {
     final newProxy = _controller.text.trim();
+    final cubit = _maybeCubit();
     setState(() { _status = null; });
     try {
-      final dio = Dio();
+      final dio = widget.dio ?? Dio();
       final response = await dio.post(
         _configUrl,
         data: {'proxy': newProxy},
       );
       if (!mounted) return;
       if (response.data['status'] == 'ok') {
+        final effectiveProxy = (response.data['proxy'] as String?) ?? newProxy;
         setState(() {
-          _currentProxy = newProxy;
-          _status = newProxy.isEmpty ? '已关闭代理（直连）' : '代理已设置为 $newProxy';
+          _currentProxy = effectiveProxy;
+          _status = effectiveProxy.isEmpty
+              ? '已关闭代理（直连）'
+              : '代理已设置为 $effectiveProxy';
         });
+        await cubit?.syncWebUpstreamProxy(effectiveProxy);
       }
     } catch (e) {
       debugPrint('[proxy] 保存代理失败: $e');

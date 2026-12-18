@@ -22,8 +22,15 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// directly so the web CORS proxy never has to follow a redirect.
 class Bazuo extends MangaSource {
   static const String sourceId = 'bazuo';
-  static const String _siteBase = 'https://manga.bazuo.link';
-  static const String _appBase = '$_siteBase/manga-app';
+  static const String _defaultBaseUrl = 'https://manga.bazuo.link';
+
+  String get _siteBase => effectiveBaseUrl.endsWith('/manga-app')
+      ? effectiveBaseUrl.substring(
+          0,
+          effectiveBaseUrl.length - '/manga-app'.length,
+        )
+      : effectiveBaseUrl;
+  String get _appBase => '$_siteBase/manga-app';
 
   /// Cache-buster the site's own frontend sends along. Harmless if stale, but
   /// keeping it in sync with the deployed app avoids serving an older CDN copy.
@@ -46,19 +53,19 @@ class Bazuo extends MangaSource {
     'Cosplay': 'cosplay',
   };
 
-  static const Map<String, String> _apiHeaders = {
-    'Referer': '$_appBase/',
-    'Accept': 'application/json, text/plain, */*',
-    'User-Agent':
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
-            '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  };
+  Map<String, String> get _apiHeaders => {
+        'Referer': '$_appBase/',
+        'Accept': 'application/json, text/plain, */*',
+        'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      };
 
   /// The image CDN (img5.qy0.ru) is referer-checked; without it some hosts
   /// answer with an HTML interstitial that fails to decode as an image.
-  static const Map<String, String> _imageHeaders = {
-    'Referer': '$_siteBase/',
-  };
+  Map<String, String> get _imageHeaders => {
+        'Referer': '$_siteBase/',
+      };
 
   @override
   String get id => sourceId;
@@ -77,6 +84,16 @@ class Bazuo extends MangaSource {
 
   @override
   String? get href => '$_appBase/';
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'bazuo.link',
+        'qy0.ru',
+        '960173.xyz',
+      ];
 
   /// The catalogue is overwhelmingly doujin / hanman / CG material.
   @override

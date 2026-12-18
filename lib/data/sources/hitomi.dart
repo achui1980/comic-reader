@@ -59,6 +59,14 @@ class Hitomi extends MangaSource {
   String? get href => 'https://hitomi.la';
 
   @override
+  bool get supportsCustomBaseUrl => false;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'gold-usergeneratedcontent.net',
+      ];
+
+  @override
   bool get needsProxy => true;
 
   @override

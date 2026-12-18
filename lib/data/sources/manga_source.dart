@@ -221,6 +221,10 @@ abstract class MangaSource {
   /// 除主站/备用站外需要跟随该源代理策略的图片 CDN 或附属 API 域名后缀（如 `'hamreus.com'`）。
   List<String> get extraProxyHosts => const [];
 
+  /// 该源是否支持通过单一自定义主域名覆盖主站/API 地址。
+  /// 采用多端点架构的源可覆写为 `false`，在设置界面隐藏自定义域名输入框。
+  bool get supportsCustomBaseUrl => true;
+
   String? _customBaseUrl;
   int _domainIndex = 0;
 
@@ -237,7 +241,7 @@ abstract class MangaSource {
     }
   }
 
-  /// 去重保序的候选基础域名链：自定义域名（如有） -> 默认主域名 -> 备用域名列表。
+  /// 去重保序的内置候选基础域名链：默认主域名 -> 备用域名列表。
   List<String> get candidateBaseUrls {
     final result = <String>[];
     void addUrl(String? raw) {
@@ -248,7 +252,6 @@ abstract class MangaSource {
       }
     }
 
-    addUrl(_customBaseUrl);
     addUrl(defaultBaseUrl);
     for (final fb in fallbackBaseUrls) {
       addUrl(fb);
@@ -257,23 +260,26 @@ abstract class MangaSource {
   }
 
   /// 当前生效的基础域名（无尾部 `/`）。
+  /// 当用户显式设置了 [customBaseUrl] 时固定返回该域名，不做自动轮换。
   String get effectiveBaseUrl {
+    if (_customBaseUrl != null) return _customBaseUrl!;
     final candidates = candidateBaseUrls;
     if (candidates.isEmpty) return '';
     final safeIndex = _domainIndex.clamp(0, candidates.length - 1);
     return candidates[safeIndex];
   }
 
-  /// 剩余可回退重试的候选域名次数。
+  /// 剩余可回退重试的候选域名次数。设置 [customBaseUrl] 时固定为 0。
   int get maxDomainRetries {
+    if (_customBaseUrl != null) return 0;
     final len = candidateBaseUrls.length;
     return len > 1 ? len - 1 : 0;
   }
 
-  /// 切换到下一个候选域名。存在备选时返回 true。
+  /// 切换到下一个候选域名。存在备选且未锁定 [customBaseUrl] 时返回 true。
   bool switchToNextDomain() {
+    if (maxDomainRetries == 0) return false;
     final candidates = candidateBaseUrls;
-    if (candidates.length <= 1) return false;
     final safeIndex = _domainIndex.clamp(0, candidates.length - 1);
     _domainIndex = (safeIndex + 1) % candidates.length;
     return true;
@@ -295,6 +301,8 @@ abstract class MangaSource {
       }
     }
 
+    addFromUrl(_customBaseUrl);
+    addFromUrl(defaultBaseUrl);
     addFromUrl(href);
     addFromUrl(cloudflareUrl);
     for (final candidate in candidateBaseUrls) {
@@ -336,6 +344,7 @@ abstract class MangaSource {
           .toList(growable: false),
       effectiveBaseUrl: effUrl.isEmpty ? null : effUrl,
       customBaseUrl: customBaseUrl,
+      supportsCustomBaseUrl: supportsCustomBaseUrl,
     );
   }
 

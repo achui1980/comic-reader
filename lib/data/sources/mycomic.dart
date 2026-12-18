@@ -35,14 +35,16 @@ import 'package:comic_reader/domain/entities/entities.dart';
 /// 结构不变量、OG meta 与内嵌 JSON。
 class MyComic extends MangaSource {
   static const String sourceId = 'mycomic';
-  static const String _baseUrl = 'https://mycomic.com';
+  static const String _defaultBaseUrl = 'https://mycomic.com';
   static const String _locale = 'cn';
   static const String _ua =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
       'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+  String get _baseUrl => effectiveBaseUrl;
+
   // CDN 放行的唯一条件：实测 `Referer` 单独即可 200，UA / Cookie 都不需要。
-  static const Map<String, String> _imageHeaders = {'Referer': '$_baseUrl/'};
+  Map<String, String> get _imageHeaders => {'Referer': '$_baseUrl/'};
 
   @override
   String get id => sourceId;
@@ -62,6 +64,15 @@ class MyComic extends MangaSource {
   @override
   String? get href => _baseUrl;
 
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'mycomic.com',
+        'biccam.com',
+      ];
+
   /// 站点整体是通用漫画站，但人气榜前列混有明确的成人作品，保守起见标记。
   @override
   bool get isAdult => true;
@@ -79,7 +90,7 @@ class MyComic extends MangaSource {
   String? get userAgent => _ua;
 
   @override
-  Map<String, String>? get defaultHeaders => const {
+  Map<String, String>? get defaultHeaders => {
     'User-Agent': _ua,
     'Referer': '$_baseUrl/',
   };

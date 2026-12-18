@@ -266,8 +266,10 @@ String? _formatHanabiUpdateTime(Object? raw) {
 ///   `ScrambleType.hanabi` images.
 class HanabiManga extends MangaSource {
   static const String sourceId = 'hanabi_manga';
-  static const String _baseUrl = 'https://web.hanabimanga.com';
+  static const String _defaultBaseUrl = 'https://web.hanabimanga.com';
   static const int _searchPageSize = 24;
+
+  String get _baseUrl => effectiveBaseUrl;
 
   String? _accessToken;
   String? _refreshToken;
@@ -291,6 +293,18 @@ class HanabiManga extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'hanabimanga.com',
+        'hanabimanga.top',
+        'cycimg.me',
+        'xfmanga.top',
+        'uhkvqrxmcapgtpspglrp.supabase.co',
+      ];
 
   @override
   bool get requiresLogin => true;

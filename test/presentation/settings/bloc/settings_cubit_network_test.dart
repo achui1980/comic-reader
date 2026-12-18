@@ -1,14 +1,20 @@
 import 'dart:convert';
 
 import 'package:comic_reader/core/models/source_network_config.dart';
+import 'package:comic_reader/data/local/auth_store.dart';
 import 'package:comic_reader/data/local/favorites_store.dart';
 import 'package:comic_reader/data/local/local_storage.dart';
 import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/data/remote/source_network_router.dart';
 import 'package:comic_reader/data/sources/manwaye.dart';
+import 'package:comic_reader/data/sources/pica_comic.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/main.dart';
 import 'package:comic_reader/presentation/settings/bloc/settings_cubit.dart';
+import 'package:comic_reader/presentation/settings/sections/proxy_section.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -237,6 +243,183 @@ void main() {
           ),
           'DIRECT',
         );
+      },
+    );
+
+    test(
+      'syncWebUpstreamProxy normalizes upstream URL, persists settings, updates SourceNetworkRouter, and re-syncs hostRules',
+      () async {
+        final syncedHostRules = <Map<String, String>>[];
+        final webRouter = SourceNetworkRouter();
+        final webRegistry = SourceRegistry()..register(Manwaye());
+        final webCubit = SettingsCubit(
+          settingsStore: settingsStore,
+          localStorage: storage,
+          sourceRegistry: webRegistry,
+          favoritesStore: _MockFavoritesStore(),
+          networkRouter: webRouter,
+          webHostRulesSyncer: (rules) async {
+            syncedHostRules.add(Map<String, String>.from(rules));
+          },
+        );
+        addTearDown(webCubit.close);
+        await webCubit.init();
+
+        await webCubit.setSourceNetworkConfig(
+          'manwaye',
+          const SourceNetworkConfig(proxyMode: SourceProxyMode.useGlobalProxy),
+        );
+        syncedHostRules.clear();
+
+        // 1. Non-empty proxy URL -> normalized to host:port, proxyEnabled: true, hostRules re-synced
+        await webCubit.syncWebUpstreamProxy('http://127.0.0.1:7890/');
+
+        expect(webCubit.state.proxyEnabled, isTrue);
+        expect(webCubit.state.proxyAddress, '127.0.0.1:7890');
+        final saved = await SettingsStore(storage: storage).load();
+        expect(saved.proxyEnabled, isTrue);
+        expect(saved.proxyAddress, '127.0.0.1:7890');
+        expect(
+          webRouter.resolveExplicit(sourceId: 'manwaye')?.toWebPolicyValue(),
+          'http://127.0.0.1:7890',
+        );
+        expect(syncedHostRules, hasLength(1));
+        expect(
+          syncedHostRules.single['www.manwacs.cc'],
+          'http://127.0.0.1:7890',
+        );
+
+        // 2. Empty proxy URL (cleared) -> proxyEnabled: false, hostRules re-synced
+        syncedHostRules.clear();
+        await webCubit.syncWebUpstreamProxy('');
+
+        expect(webCubit.state.proxyEnabled, isFalse);
+        final savedAfterClear = await SettingsStore(storage: storage).load();
+        expect(savedAfterClear.proxyEnabled, isFalse);
+        expect(webRouter.globalProxyEnabled, isFalse);
+        expect(syncedHostRules, hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'WebProxySection syncs loaded, saved, and cleared upstream proxy into SettingsCubit',
+      (tester) async {
+        var backendProxy = 'http://127.0.0.1:7890';
+        final dio = Dio();
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              if (options.method == 'GET') {
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: {'proxy': backendProxy, 'hostRules': <String, String>{}},
+                  ),
+                );
+                return;
+              }
+              if (options.method == 'POST') {
+                final body = options.data as Map<String, dynamic>;
+                if (body.containsKey('proxy')) {
+                  backendProxy = body['proxy'] as String? ?? '';
+                }
+                handler.resolve(
+                  Response(
+                    requestOptions: options,
+                    statusCode: 200,
+                    data: {
+                      'status': 'ok',
+                      'proxy': backendProxy,
+                      'hostRules': <String, String>{},
+                    },
+                  ),
+                );
+                return;
+              }
+              handler.next(options);
+            },
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: BlocProvider<SettingsCubit>.value(
+                value: cubit,
+                child: WebProxySection(dio: dio),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Loaded on init -> synced to SettingsCubit
+        expect(cubit.state.proxyEnabled, isTrue);
+        expect(cubit.state.proxyAddress, '127.0.0.1:7890');
+
+        // Save new proxy -> synced to SettingsCubit
+        await tester.enterText(find.byType(TextField), 'http://127.0.0.1:8899');
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(cubit.state.proxyEnabled, isTrue);
+        expect(cubit.state.proxyAddress, '127.0.0.1:8899');
+
+        // Clear proxy -> synced to SettingsCubit
+        await tester.tap(find.text('清除'));
+        await tester.pumpAndSettle();
+        expect(cubit.state.proxyEnabled, isFalse);
+      },
+    );
+
+    test(
+      'initializeStartupNetworkAndAuth applies persisted proxy and customBaseUrl BEFORE invoking tryAutoLogin',
+      () async {
+        final startupStorage = _InMemoryLocalStorage();
+        final startupSettingsStore = SettingsStore(storage: startupStorage);
+        await startupSettingsStore.save(
+          const AppSettings(
+            proxyEnabled: true,
+            proxyAddress: '127.0.0.1:7890',
+            sourceNetworkConfigs: {
+              'pica': SourceNetworkConfig(
+                proxyMode: SourceProxyMode.customProxy,
+                customProxy: '127.0.0.1:9999',
+                customBaseUrl: 'https://pica-mirror.example.org/',
+              ),
+            },
+          ),
+        );
+
+        final pica = PicaComic();
+        final startupRegistry = SourceRegistry()..register(pica);
+        final startupRouter = SourceNetworkRouter();
+        final startupOverrides = MyHttpOverrides(
+          router: startupRouter,
+          isAndroid: false,
+        );
+        final authStore = AuthStore(storage: startupStorage);
+
+        String? capturedSignInUrl;
+        String? capturedProxyAtAutoLogin;
+        await initializeStartupNetworkAndAuth(
+          authStore: authStore,
+          settingsStore: startupSettingsStore,
+          registry: startupRegistry,
+          networkRouter: startupRouter,
+          httpOverrides: startupOverrides,
+          autoLogin: (source) async {
+            final req = source.buildSignInRequest('u', 'p');
+            capturedSignInUrl = req.url;
+            capturedProxyAtAutoLogin = startupOverrides.findProxy(
+              Uri.parse(req.url),
+            );
+            return true;
+          },
+        );
+
+        expect(capturedSignInUrl, 'https://pica-mirror.example.org/auth/sign-in');
+        expect(capturedProxyAtAutoLogin, 'PROXY 127.0.0.1:9999');
       },
     );
   });

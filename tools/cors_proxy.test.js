@@ -614,3 +614,26 @@ test('resolveEffectiveProxyUrl respects priority: header > longest hostRule > de
     proxyModule._setConfigForTest('', {});
   }
 });
+
+test('getProxyAgent distinguishes invalid proxy URL from MODULE_NOT_FOUND warning', () => {
+  const proxyModule = require('./cors_proxy.js');
+  const logged = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  console.log = (...args) => logged.push(args.join(' '));
+  console.warn = (...args) => logged.push(args.join(' '));
+  try {
+    const agent = proxyModule.getProxyAgent('http://[::1');
+    assert.equal(agent, undefined);
+    const combined = logged.join('\n');
+    assert.equal(
+      combined.includes('https-proxy-agent not installed'),
+      false,
+      `Should not claim https-proxy-agent is missing on invalid URL; got: ${combined}`,
+    );
+    assert.match(combined, /invalid proxy url/i);
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+  }
+});

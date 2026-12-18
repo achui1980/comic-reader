@@ -22,7 +22,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 ///   embedded in the chapter page HTML (no scrambling).
 class MgRead extends MangaSource {
   static const String sourceId = 'mgread';
-  static const String _baseUrl = 'https://mgread.io';
+  static const String _defaultBaseUrl = 'https://mgread.io';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   static const String _desktopUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
@@ -46,6 +48,12 @@ class MgRead extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const ['mgread.io'];
 
   @override
   bool get isAdult => true;

@@ -1,14 +1,27 @@
+import 'package:comic_reader/app/di/injection.dart';
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/core/models/source_network_config.dart';
+import 'package:comic_reader/data/sources/baozi_manga.dart';
+import 'package:comic_reader/data/sources/comick.dart';
 import 'package:comic_reader/data/sources/copy_manga.dart';
+import 'package:comic_reader/data/sources/dongmanmanhua.dart';
+import 'package:comic_reader/data/sources/ehentai.dart';
+import 'package:comic_reader/data/sources/hitomi.dart';
+import 'package:comic_reader/data/sources/hongguo_manga.dart';
 import 'package:comic_reader/data/sources/hot_manga.dart';
 import 'package:comic_reader/data/sources/jm_comic.dart';
 import 'package:comic_reader/data/sources/manga51.dart';
 import 'package:comic_reader/data/sources/manga_source.dart';
+import 'package:comic_reader/data/sources/mangadex.dart';
 import 'package:comic_reader/data/sources/manhuagui_mobile.dart';
+import 'package:comic_reader/data/sources/manhuaren.dart';
 import 'package:comic_reader/data/sources/manwaye.dart';
+import 'package:comic_reader/data/sources/nhentai.dart';
 import 'package:comic_reader/data/sources/pica_comic.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
+import 'package:comic_reader/data/sources/webtoons.dart';
+import 'package:comic_reader/data/sources/wnacg.dart';
+import 'package:comic_reader/data/sources/zaimanhua.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -109,29 +122,28 @@ void main() {
       expect(single.effectiveBaseUrl, 'https://main.example.com');
     });
 
-    test('设置 customBaseUrl 后优先置顶且去重，保留回退能力并在清空时复原', () {
+    test('设置 customBaseUrl 后锁定有效域名且 maxDomainRetries 为 0，清空时复原内置轮换链', () {
       final src = _DummyDomainSource();
       src.customBaseUrl = '  https://custom.mirror.org///  ';
       expect(src.customBaseUrl, 'https://custom.mirror.org');
       expect(src.effectiveBaseUrl, 'https://custom.mirror.org');
-      expect(src.maxDomainRetries, 3);
+      expect(src.maxDomainRetries, 0);
+      expect(src.switchToNextDomain(), isFalse);
+      expect(src.effectiveBaseUrl, 'https://custom.mirror.org');
 
-      src.switchToNextDomain();
-      expect(src.effectiveBaseUrl, 'https://main.example.com');
-
-      // 与已有候选重复时保序去重
-      src.customBaseUrl = 'https://bak2.example.com/';
+      // candidateBaseUrls 保持内置 [defaultBaseUrl, ...fallbackBaseUrls] 保序去重
       expect(src.candidateBaseUrls, [
-        'https://bak2.example.com',
         'https://main.example.com',
         'https://bak1.example.com',
+        'https://bak2.example.com',
       ]);
-      expect(src.effectiveBaseUrl, 'https://bak2.example.com');
 
       src.customBaseUrl = '';
       expect(src.customBaseUrl, isNull);
       expect(src.effectiveBaseUrl, 'https://main.example.com');
       expect(src.maxDomainRetries, 2);
+      expect(src.switchToNextDomain(), isTrue);
+      expect(src.effectiveBaseUrl, 'https://bak1.example.com');
     });
 
     test('非法 customBaseUrl 被拒绝并安全回退至默认主域名', () {
@@ -404,5 +416,169 @@ void main() {
         'https://www.manwacs.cc/api/search',
       );
     });
+  });
+
+  group('全量 38 个数据源自定义主域名契约与异域图床关联宿主校验', () {
+    setUp(() async {
+      await getIt.reset();
+    });
+
+    tearDown(() async {
+      await getIt.reset();
+    });
+
+    test(
+      '所有 supportsCustomBaseUrl == true 的源设置 customBaseUrl 后 effectiveBaseUrl 与 prepareDiscoveryFetch.url 均生效',
+      () {
+        configureDependencies();
+        final registry = getIt<SourceRegistry>();
+        expect(registry.all, hasLength(38));
+
+        final multiEndpointIds = <String>{
+          Hitomi.sourceId,
+          MangaDexSource.sourceId,
+          ComicKSource.sourceId,
+          Zaimanhua.sourceId,
+          HongguoManga.sourceId,
+        };
+
+        for (final source in registry.all) {
+          if (multiEndpointIds.contains(source.id)) {
+            expect(
+              source.supportsCustomBaseUrl,
+              isFalse,
+              reason: '${source.id} uses multi-endpoint architecture',
+            );
+            expect(source.info.supportsCustomBaseUrl, isFalse);
+            continue;
+          }
+
+          expect(
+            source.supportsCustomBaseUrl,
+            isTrue,
+            reason: '${source.id} should support customBaseUrl',
+          );
+          expect(source.info.supportsCustomBaseUrl, isTrue);
+
+          source.customBaseUrl = 'https://custom-mirror.example.org/';
+          expect(
+            source.effectiveBaseUrl,
+            'https://custom-mirror.example.org',
+            reason: '${source.id}.effectiveBaseUrl did not reflect customBaseUrl',
+          );
+          expect(
+            source.maxDomainRetries,
+            0,
+            reason: '${source.id}.maxDomainRetries must be 0 when customBaseUrl is set',
+          );
+
+          final discoveryUrl =
+              source.prepareDiscoveryFetch(source.firstPage, const {}).url;
+          expect(
+            discoveryUrl,
+            contains('custom-mirror.example.org'),
+            reason: '${source.id}.prepareDiscoveryFetch url=$discoveryUrl did not use customBaseUrl',
+          );
+        }
+      },
+    );
+
+    test(
+      '跨域名 API / 图床源在 associatedHosts 中完整声明 CDN 后缀及备用域名',
+      () {
+        final hitomi = Hitomi();
+        expect(
+          hitomi.associatedHosts,
+          containsAll(<String>['hitomi.la', 'gold-usergeneratedcontent.net']),
+        );
+
+        final baozi = BaoziManga();
+        expect(baozi.defaultBaseUrl, 'https://www.baozimh.com');
+        expect(baozi.fallbackBaseUrls, [
+          'https://www.twmanga.com',
+          'https://cn.baozimh.com',
+        ]);
+        expect(
+          baozi.associatedHosts,
+          containsAll(<String>[
+            'www.baozimh.com',
+            'www.twmanga.com',
+            'cn.baozimh.com',
+            'baozicdn.com',
+            'bzcdn.net',
+            'baozimh.com',
+            'twmanga.com',
+          ]),
+        );
+
+        final wnacg = Wnacg();
+        expect(wnacg.defaultBaseUrl, 'https://www.wnacg.com');
+        expect(wnacg.fallbackBaseUrls, ['https://www.wnacg.org']);
+        expect(
+          wnacg.associatedHosts,
+          containsAll(<String>[
+            'www.wnacg.com',
+            'www.wnacg.org',
+            'wnacg.com',
+            'wnacg.org',
+            'qy0.ru',
+            'wnimg.ru',
+          ]),
+        );
+
+        final ehentai = EHentai();
+        expect(
+          ehentai.associatedHosts,
+          containsAll(<String>['e-hentai.org', 'ehgt.org', 'hath.network']),
+        );
+
+        final nhentai = NHentai();
+        expect(
+          nhentai.associatedHosts,
+          containsAll(<String>['nhentai.to', 'nhentai.net', 'zrocdn.xyz']),
+        );
+
+        final comick = ComicKSource();
+        expect(
+          comick.associatedHosts,
+          containsAll(<String>[
+            'comick.dev',
+            'comick.pictures',
+            'mangadex.org',
+            'mangadex.network',
+          ]),
+        );
+
+        final mangadex = MangaDexSource();
+        expect(
+          mangadex.associatedHosts,
+          containsAll(<String>['mangadex.org', 'mangadex.network']),
+        );
+
+        final manhuaren = ManhuarenSource();
+        expect(
+          manhuaren.associatedHosts,
+          containsAll(<String>['manhuaren.com', 'cdndm5.com', 'dm5.com']),
+        );
+
+        final webtoons = WebtoonsSource();
+        expect(
+          webtoons.associatedHosts,
+          containsAll(<String>['www.webtoons.com', 'webtoons.com', 'pstatic.net']),
+        );
+
+        final dongman = Dongmanmanhua();
+        expect(
+          dongman.associatedHosts,
+          containsAll(<String>['www.dongmanmanhua.cn', 'dongmanmanhua.cn', 'pstatic.net']),
+        );
+
+        final hongguo = HongguoManga();
+        expect(
+          hongguo.associatedHosts,
+          containsAll(<String>['reading.snssdk.com', 'snssdk.com', 'byteimg.com']),
+        );
+      },
+    );
   });
 }

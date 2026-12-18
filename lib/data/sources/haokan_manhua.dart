@@ -9,7 +9,9 @@ import 'package:comic_reader/domain/entities/entities.dart';
 
 class HaokanManhua extends MangaSource {
   static const String sourceId = 'haokan';
-  static const String _baseUrl = 'https://www.haokantxt.com';
+  static const String _defaultBaseUrl = 'https://www.haokantxt.com';
+
+  String get _baseUrl => effectiveBaseUrl;
 
   @override
   String get id => sourceId;
@@ -28,6 +30,15 @@ class HaokanManhua extends MangaSource {
 
   @override
   String? get href => _baseUrl;
+
+  @override
+  String? get defaultBaseUrl => _defaultBaseUrl;
+
+  @override
+  List<String> get extraProxyHosts => const [
+        'haokantxt.com',
+        '5um.net',
+      ];
 
   @override
   bool get isAdult => false;
@@ -194,7 +205,7 @@ class HaokanManhua extends MangaSource {
       chapters: chapters,
       // Cover CDN (comic.5um.net) requires a Referer header, else it
       // returns an HTML captcha page that fails to decode as an image.
-      headers: const {'Referer': _baseUrl},
+      headers: {'Referer': _baseUrl},
     );
   }
 
@@ -228,7 +239,7 @@ class HaokanManhua extends MangaSource {
       if (url.isEmpty) continue;
       images.add(ChapterImage(
         url: url,
-        headers: const {'Referer': _baseUrl},
+        headers: {'Referer': _baseUrl},
       ));
     }
 
@@ -319,7 +330,7 @@ class HaokanManhua extends MangaSource {
         latestChapter: badge,
         // Cover CDN (comic.5um.net) requires a Referer header, else it
         // returns an HTML captcha page that fails to decode as an image.
-        headers: const {'Referer': _baseUrl},
+        headers: {'Referer': _baseUrl},
       ));
     }
     return results;
