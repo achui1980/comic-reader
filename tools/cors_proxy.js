@@ -24,7 +24,7 @@ const https = require('https');
 const url = require('url');
 const { spawn } = require('child_process');
 
-const PORT = 9090;
+const PORT = Number(process.env.PORT) || 9090;
 
 // ---- Optional curl-impersonate integration (opt-in, per-host) ----
 // Some sites (e.g. manga18.club) sit behind Cloudflare's TLS/JA3 fingerprint
@@ -75,31 +75,116 @@ function shouldImpersonate(hostname) {
   return IMPERSONATE_HOSTS.includes(h);
 }
 
-// Upstream proxy support: reads HTTPS_PROXY / HTTP_PROXY from env
-let currentProxyUrl = process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy || '';
+function normalizeProxyUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || /^[a-z][a-z0-9+.-]*:$/i.test(trimmed)) return '';
+  if (trimmed.toUpperCase() === 'DIRECT') return 'DIRECT';
+  if (!trimmed.includes('://')) {
+    return `http://${trimmed}`;
+  }
+  return trimmed;
+}
 
-let proxyAgent = null;
+const DEFAULT_BYPASS_HOSTS = ['51manga.com', 'baipiaoguai.org', 'zaimanhua.com'];
+
+// Upstream proxy support: reads HTTPS_PROXY / HTTP_PROXY from env
+const initialEnvProxy = normalizeProxyUrl(
+  process.env.HTTPS_PROXY || process.env.HTTP_PROXY || process.env.https_proxy || process.env.http_proxy || '',
+);
+let currentProxyUrl = initialEnvProxy === 'DIRECT' ? '' : initialEnvProxy;
+let currentHostRules = {};
+const proxyAgentCache = new Map();
 
 // Stored auth tokens for specific hosts (set dynamically via API)
 const hostTokens = {};  // e.g. { 'picacomic.com': 'token_value' }
 
-function createProxyAgent(proxyUrl) {
-  if (!proxyUrl) {
-    proxyAgent = null;
-    return;
+function getProxyAgent(proxyUrl) {
+  const normalized = normalizeProxyUrl(proxyUrl);
+  if (!normalized || normalized === 'DIRECT') {
+    return undefined;
+  }
+  if (proxyAgentCache.has(normalized)) {
+    return proxyAgentCache.get(normalized);
   }
   try {
     const { HttpsProxyAgent } = require('https-proxy-agent');
-    proxyAgent = new HttpsProxyAgent(proxyUrl);
-    console.log(`[proxy] Using upstream proxy: ${proxyUrl}`);
+    const agent = new HttpsProxyAgent(normalized);
+    proxyAgentCache.set(normalized, agent);
+    return agent;
   } catch (e) {
     console.log(`[proxy] Warning: https-proxy-agent not installed. Run: npm install https-proxy-agent`);
-    proxyAgent = null;
+    return undefined;
   }
 }
 
-// Initialize with env var
-createProxyAgent(currentProxyUrl);
+function matchHostRule(hostname) {
+  const h = (hostname || '').trim().toLowerCase();
+  if (!h) return null;
+  if (Object.prototype.hasOwnProperty.call(currentHostRules, h)) {
+    return currentHostRules[h];
+  }
+  let bestRule = null;
+  let bestValue = null;
+  for (const [ruleHost, ruleValue] of Object.entries(currentHostRules)) {
+    const rule = ruleHost.trim().toLowerCase();
+    if (!rule) continue;
+    if (h === rule) {
+      return ruleValue;
+    }
+    if (h.endsWith(`.${rule}`)) {
+      if (bestRule === null || rule.length > bestRule.length) {
+        bestRule = rule;
+        bestValue = ruleValue;
+      }
+    }
+  }
+  return bestValue;
+}
+
+function isDefaultBypassHost(hostname) {
+  const h = (hostname || '').trim().toLowerCase();
+  if (!h) return false;
+  return DEFAULT_BYPASS_HOSTS.some((domain) => h === domain || h.endsWith(`.${domain}`));
+}
+
+function resolveEffectiveProxyUrl(hostname, targetPolicyHeader) {
+  const headerPolicy = normalizeProxyUrl(targetPolicyHeader);
+  if (headerPolicy) {
+    return headerPolicy === 'DIRECT' ? '' : headerPolicy;
+  }
+
+  const hostPolicy = matchHostRule(hostname);
+  if (hostPolicy) {
+    const normalizedHostPolicy = normalizeProxyUrl(hostPolicy);
+    return normalizedHostPolicy === 'DIRECT' ? '' : normalizedHostPolicy;
+  }
+
+  if (isDefaultBypassHost(hostname)) {
+    return '';
+  }
+
+  const globalPolicy = normalizeProxyUrl(currentProxyUrl);
+  return globalPolicy === 'DIRECT' ? '' : globalPolicy;
+}
+
+function hasInheritedProxyEnv() {
+  return Boolean(
+    process.env.HTTPS_PROXY ||
+    process.env.HTTP_PROXY ||
+    process.env.https_proxy ||
+    process.env.http_proxy ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy
+  );
+}
+
+// Initialize agent cache with env var if set
+if (currentProxyUrl) {
+  if (getProxyAgent(currentProxyUrl)) {
+    console.log(`[proxy] Using upstream proxy: ${currentProxyUrl}`);
+  }
+}
 
 function buildCorsHeaders(req) {
   return {
@@ -125,7 +210,7 @@ const server = http.createServer((req, res) => {
         'Content-Type': 'application/json',
         'Access-Control-Allow-Origin': '*',
       });
-      res.end(JSON.stringify({ proxy: currentProxyUrl }));
+      res.end(JSON.stringify({ proxy: currentProxyUrl, hostRules: currentHostRules }));
       return;
     }
     if (req.method === 'POST') {
@@ -134,15 +219,48 @@ const server = http.createServer((req, res) => {
       req.on('end', () => {
         try {
           const data = JSON.parse(body);
-          const newProxy = (data.proxy || '').trim();
-          currentProxyUrl = newProxy;
-          createProxyAgent(newProxy);
-          console.log(`[proxy] Proxy updated to: ${newProxy || '(none - direct)'}`);
+          if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            throw new Error('Invalid JSON object');
+          }
+          if (Object.prototype.hasOwnProperty.call(data, 'proxy')) {
+            const normalizedProxy = normalizeProxyUrl(String(data.proxy ?? ''));
+            currentProxyUrl = normalizedProxy === 'DIRECT' ? '' : normalizedProxy;
+            if (currentProxyUrl) {
+              getProxyAgent(currentProxyUrl);
+            }
+            console.log(`[proxy] Proxy updated to: ${currentProxyUrl || '(none - direct)'}`);
+          }
+          if (
+            Object.prototype.hasOwnProperty.call(data, 'hostRules') &&
+            data.hostRules &&
+            typeof data.hostRules === 'object' &&
+            !Array.isArray(data.hostRules)
+          ) {
+            const nextRules = {};
+            for (const [host, policy] of Object.entries(data.hostRules)) {
+              const normalizedHost = String(host).trim().toLowerCase();
+              const normalizedPolicy = normalizeProxyUrl(String(policy ?? ''));
+              if (normalizedHost && normalizedPolicy) {
+                nextRules[normalizedHost] = normalizedPolicy;
+                if (normalizedPolicy !== 'DIRECT') {
+                  getProxyAgent(normalizedPolicy);
+                }
+              }
+            }
+            currentHostRules = nextRules;
+            console.log(`[proxy] Host rules updated (${Object.keys(currentHostRules).length} entries)`);
+          }
           res.writeHead(200, {
             'Content-Type': 'application/json',
             'Access-Control-Allow-Origin': '*',
           });
-          res.end(JSON.stringify({ proxy: currentProxyUrl, status: 'ok' }));
+          res.end(
+            JSON.stringify({
+              status: 'ok',
+              proxy: currentProxyUrl,
+              hostRules: currentHostRules,
+            }),
+          );
         } catch (e) {
           res.writeHead(400, {
             'Content-Type': 'application/json',
@@ -203,6 +321,10 @@ const server = http.createServer((req, res) => {
   }
 
   const initialParsed = url.parse(targetUrl);
+  const rawTargetPolicy = req.headers['x-proxy-target-policy'];
+  const targetPolicyHeader = Array.isArray(rawTargetPolicy)
+    ? rawTargetPolicy[0] || ''
+    : rawTargetPolicy || '';
 
   // Forward headers, replacing host and restoring X-Proxy-* headers
   const headers = { ...req.headers };
@@ -299,7 +421,7 @@ const server = http.createServer((req, res) => {
   // Make request with redirect following. The incoming client body is buffered
   // once up front so 301/302/307/308 redirects on POST/PUT can replay it on the
   // redirected upstream request instead of sending an already-drained `req`.
-  function doRequest(targetUrl, headers, maxRedirects, method, bodyBuf) {
+  function doRequest(targetUrl, headers, maxRedirects, method, bodyBuf, targetPolicyHeader) {
     if (maxRedirects <= 0) {
       res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
       res.end('Too many redirects');
@@ -312,15 +434,12 @@ const server = http.createServer((req, res) => {
 
     // Route matching hosts through curl-impersonate (opt-in, per-host).
     if (shouldImpersonate(parsed.hostname)) {
-      doImpersonatedRequest(targetUrl, headers, res, method, bodyBuf);
+      doImpersonatedRequest(targetUrl, headers, res, method, bodyBuf, targetPolicyHeader);
       return;
     }
 
-    // Bypass upstream proxy for hosts that don't need it
-    // v4api.zaimanhua.com can be accessed directly; images.zaimanhua.com still needs proxy
-    const hostname = parsed.hostname || '';
-    const bypassProxy = hostname === 'v4api.zaimanhua.com' || hostname === 'www.zaimanhua.com';
-    const effectiveAgent = bypassProxy ? undefined : (proxyAgent || undefined);
+    const effectiveProxyUrl = resolveEffectiveProxyUrl(parsed.hostname, targetPolicyHeader);
+    const effectiveAgent = effectiveProxyUrl ? getProxyAgent(effectiveProxyUrl) : undefined;
 
     const proxyReq = client.request(
       {
@@ -348,7 +467,7 @@ const server = http.createServer((req, res) => {
             delete headers['content-type'];
           }
 
-          doRequest(redirectUrl, headers, maxRedirects - 1, nextMethod, nextBody);
+          doRequest(redirectUrl, headers, maxRedirects - 1, nextMethod, nextBody, targetPolicyHeader);
           return;
         }
 
@@ -450,8 +569,16 @@ const server = http.createServer((req, res) => {
   // Perform the request via curl-impersonate to spoof a real browser TLS/JA3
   // fingerprint (needed for Cloudflare-fingerprint-protected hosts).
   // `headers` is already the final header set (X-Proxy-* already restored).
-  function doImpersonatedRequest(targetUrl, headers, res, methodHint, bodyBuf) {
+  function doImpersonatedRequest(targetUrl, headers, res, methodHint, bodyBuf, targetPolicyHeader) {
     const args = ['-s', '--compressed', '-L', '--max-redirs', '5', '-i'];
+
+    const parsed = url.parse(targetUrl);
+    const effectiveProxyUrl = resolveEffectiveProxyUrl(parsed.hostname, targetPolicyHeader);
+    if (effectiveProxyUrl) {
+      args.push('-x', effectiveProxyUrl);
+    } else if (hasInheritedProxyEnv()) {
+      args.push('--noproxy', '*');
+    }
 
     // Only append headers curl-impersonate does not manage itself. Notably we
     // keep Referer and Cookie (needed for CF/cf_clearance) but let the wrapper
@@ -623,24 +750,26 @@ const server = http.createServer((req, res) => {
       delete headers['transfer-encoding'];
       headers['content-length'] = String(reqBody.length);
     }
-    doRequest(targetUrl, headers, 5, req.method || 'GET', reqBody);
+    doRequest(targetUrl, headers, 5, req.method || 'GET', reqBody, targetPolicyHeader);
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`CORS proxy running at http://localhost:${PORT}`);
-  console.log('');
-  console.log('  Proxy requests:  http://localhost:' + PORT + '/https://api.example.com/...');
-  console.log('  Get proxy config: GET  http://localhost:' + PORT + '/__proxy_config');
-  console.log('  Set proxy config: POST http://localhost:' + PORT + '/__proxy_config');
-  console.log('                    Body: {"proxy": "http://127.0.0.1:2222"}');
-  console.log('');
-  if (currentProxyUrl) {
-    console.log(`  Upstream proxy: ${currentProxyUrl}`);
-  } else {
-    console.log('  Upstream proxy: (none - direct connection)');
-  }
-});
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`CORS proxy running at http://localhost:${PORT}`);
+    console.log('');
+    console.log('  Proxy requests:  http://localhost:' + PORT + '/https://api.example.com/...');
+    console.log('  Get proxy config: GET  http://localhost:' + PORT + '/__proxy_config');
+    console.log('  Set proxy config: POST http://localhost:' + PORT + '/__proxy_config');
+    console.log('                    Body: {"proxy": "http://127.0.0.1:2222"}');
+    console.log('');
+    if (currentProxyUrl) {
+      console.log(`  Upstream proxy: ${currentProxyUrl}`);
+    } else {
+      console.log('  Upstream proxy: (none - direct connection)');
+    }
+  });
+}
 
 // Increase max connections to prevent queueing
 server.maxConnections = 200;
@@ -651,3 +780,15 @@ server.keepAliveTimeout = 5000; // 5s
 // Also increase the global agent max sockets for outgoing requests
 https.globalAgent.maxSockets = 50;
 http.globalAgent.maxSockets = 50;
+
+module.exports = {
+  normalizeProxyUrl,
+  matchHostRule,
+  isDefaultBypassHost,
+  resolveEffectiveProxyUrl,
+  _setConfigForTest(proxyUrl, hostRules) {
+    currentProxyUrl = normalizeProxyUrl(proxyUrl);
+    if (currentProxyUrl === 'DIRECT') currentProxyUrl = '';
+    currentHostRules = hostRules || {};
+  },
+};

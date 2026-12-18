@@ -1,3 +1,4 @@
+import 'package:comic_reader/data/remote/source_network_router.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 
@@ -19,9 +20,14 @@ class CorsProxyInterceptor extends Interceptor {
   /// code path from a non-web (VM) test environment.
   final bool isWeb;
 
+  /// Optional per-source network policy router used to attach explicit
+  /// `X-Proxy-Target-Policy` headers on web requests.
+  final SourceNetworkRouter? router;
+
   CorsProxyInterceptor({
     this.proxyBaseUrl = 'http://localhost:9090/',
     this.isWeb = kIsWeb,
+    this.router,
   });
 
   /// Headers that browsers refuse to set on XMLHttpRequest/fetch.
@@ -40,8 +46,9 @@ class CorsProxyInterceptor extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     if (isWeb) {
+      final originalUri = options.uri;
       // Build the full original URL including query parameters
-      final originalUrl = options.uri.toString();
+      final originalUrl = originalUri.toString();
 
       // Replace path with proxied URL and clear queryParameters
       // (they are already encoded in originalUrl)
@@ -65,6 +72,16 @@ class CorsProxyInterceptor extends Interceptor {
           }
         }
       }
+
+      final rawSourceId = options.extra['sourceId'];
+      final resolution = router?.resolveExplicit(
+        sourceId: rawSourceId is String ? rawSourceId : null,
+        host: originalUri.host,
+      );
+      if (resolution != null) {
+        toAdd['X-Proxy-Target-Policy'] = resolution.toWebPolicyValue();
+      }
+
       for (final key in toRemove) {
         options.headers.remove(key);
       }

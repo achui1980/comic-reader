@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
+const fs = require('node:fs');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 
@@ -198,5 +201,416 @@ test('POST request follows multi-hop 301 redirects while preserving body', async
   } finally {
     upstreamOld.close();
     upstreamNew.close();
+  }
+});
+
+function createMockUpstreamProxy() {
+  const proxiedTargets = [];
+  const sockets = new Set();
+
+  const proxyServer = http.createServer((req, res) => {
+    proxiedTargets.push(req.url);
+    const parsed = new URL(req.url);
+    const forwardReq = http.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || 80,
+        path: parsed.pathname + parsed.search,
+        method: req.method,
+        headers: req.headers,
+      },
+      (forwardRes) => {
+        res.writeHead(forwardRes.statusCode, forwardRes.headers);
+        forwardRes.pipe(res);
+      },
+    );
+    forwardReq.on('error', (err) => {
+      res.writeHead(502, { 'Content-Type': 'text/plain' });
+      res.end(err.message);
+    });
+    req.pipe(forwardReq);
+  });
+
+  proxyServer.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+
+  proxyServer.on('connect', (req, clientSocket, head) => {
+    proxiedTargets.push(req.url);
+    const idx = req.url.lastIndexOf(':');
+    const host = idx !== -1 ? req.url.slice(0, idx) : req.url;
+    const port = idx !== -1 ? Number(req.url.slice(idx + 1)) : 80;
+
+    const serverSocket = net.connect(port, host, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head && head.length > 0) {
+        serverSocket.write(head);
+      }
+      serverSocket.pipe(clientSocket);
+      clientSocket.pipe(serverSocket);
+    });
+
+    sockets.add(serverSocket);
+    serverSocket.on('close', () => sockets.delete(serverSocket));
+
+    serverSocket.on('error', () => {
+      clientSocket.destroy();
+    });
+    clientSocket.on('error', () => {
+      serverSocket.destroy();
+    });
+  });
+
+  return {
+    proxyServer,
+    proxiedTargets,
+    close: () =>
+      new Promise((resolve) => {
+        for (const s of sockets) {
+          s.destroy();
+        }
+        proxyServer.close(resolve);
+      }),
+  };
+}
+
+test('hostRules routes matching target through per-host upstream proxy while global proxy is empty', async () => {
+  const mockProxy = createMockUpstreamProxy();
+  await new Promise((resolve) => mockProxy.proxyServer.listen(0, '127.0.0.1', resolve));
+  const mockProxyPort = mockProxy.proxyServer.address().port;
+
+  const targetServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('via-host-rule');
+  });
+  await new Promise((resolve) => targetServer.listen(0, '127.0.0.1', resolve));
+  const targetPort = targetServer.address().port;
+
+  try {
+    const configBody = JSON.stringify({
+      proxy: '',
+      hostRules: {
+        '127.0.0.1': `http://127.0.0.1:${mockProxyPort}`,
+      },
+    });
+    const postConfig = await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(configBody)),
+      },
+      configBody,
+    );
+    assert.equal(postConfig.statusCode, 200);
+
+    const getConfig = await request('GET', '/__proxy_config');
+    assert.equal(getConfig.statusCode, 200);
+    const parsedConfig = JSON.parse(getConfig.body);
+    assert.equal(parsedConfig.proxy, '');
+    assert.deepEqual(parsedConfig.hostRules, {
+      '127.0.0.1': `http://127.0.0.1:${mockProxyPort}`,
+    });
+
+    const response = await request('GET', `/http://127.0.0.1:${targetPort}/chapter/1`);
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, 'via-host-rule');
+    assert.equal(mockProxy.proxiedTargets.length, 1);
+    assert.match(mockProxy.proxiedTargets[0], new RegExp(`127\\.0\\.0\\.1:${targetPort}`));
+  } finally {
+    const resetBody = JSON.stringify({ proxy: '', hostRules: {} });
+    await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(resetBody)),
+      },
+      resetBody,
+    );
+    targetServer.close();
+    await mockProxy.close();
+  }
+});
+
+test('X-Proxy-Target-Policy: DIRECT bypasses global upstream proxy across redirects and strips header', async () => {
+  const mockProxy = createMockUpstreamProxy();
+  await new Promise((resolve) => mockProxy.proxyServer.listen(0, '127.0.0.1', resolve));
+  const mockProxyPort = mockProxy.proxyServer.address().port;
+
+  let receivedHeaders = null;
+  const finalTarget = http.createServer((req, res) => {
+    receivedHeaders = req.headers;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('direct-hit');
+  });
+  await new Promise((resolve) => finalTarget.listen(0, '127.0.0.1', resolve));
+  const finalPort = finalTarget.address().port;
+
+  const redirectTarget = http.createServer((req, res) => {
+    res.writeHead(302, { Location: `http://127.0.0.1:${finalPort}/landed` });
+    res.end();
+  });
+  await new Promise((resolve) => redirectTarget.listen(0, '127.0.0.1', resolve));
+  const redirectPort = redirectTarget.address().port;
+
+  try {
+    const setGlobalProxy = JSON.stringify({
+      proxy: `http://127.0.0.1:${mockProxyPort}`,
+    });
+    const postRes = await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(setGlobalProxy)),
+      },
+      setGlobalProxy,
+    );
+    assert.equal(postRes.statusCode, 200);
+
+    const response = await request(
+      'GET',
+      `/http://127.0.0.1:${redirectPort}/start`,
+      {
+        'X-Proxy-Target-Policy': 'DIRECT',
+      },
+    );
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, 'direct-hit');
+    assert.equal(mockProxy.proxiedTargets.length, 0);
+    assert.ok(receivedHeaders);
+    assert.equal(receivedHeaders['x-proxy-target-policy'], undefined);
+  } finally {
+    const resetBody = JSON.stringify({ proxy: '', hostRules: {} });
+    await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(resetBody)),
+      },
+      resetBody,
+    );
+    redirectTarget.close();
+    finalTarget.close();
+    await mockProxy.close();
+  }
+});
+
+test('POST /__proxy_config updates proxy and hostRules independently without clearing each other', async () => {
+  try {
+    const postRules = JSON.stringify({
+      hostRules: {
+        'Example.COM': '127.0.0.1:7890',
+        'sub.example.com': 'direct',
+      },
+    });
+    await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(postRules)),
+      },
+      postRules,
+    );
+
+    const postProxyOnly = JSON.stringify({
+      proxy: '127.0.0.1:2222',
+    });
+    const res1 = await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(postProxyOnly)),
+      },
+      postProxyOnly,
+    );
+    assert.equal(res1.statusCode, 200);
+    const cfg1 = JSON.parse(res1.body);
+    assert.equal(cfg1.status, 'ok');
+    assert.equal(cfg1.proxy, 'http://127.0.0.1:2222');
+    assert.deepEqual(cfg1.hostRules, {
+      'example.com': 'http://127.0.0.1:7890',
+      'sub.example.com': 'DIRECT',
+    });
+
+    const postRulesOnly = JSON.stringify({
+      hostRules: {
+        'manwacs.cc': 'DIRECT',
+      },
+    });
+    const res2 = await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(postRulesOnly)),
+      },
+      postRulesOnly,
+    );
+    assert.equal(res2.statusCode, 200);
+    const cfg2 = JSON.parse(res2.body);
+    assert.equal(cfg2.proxy, 'http://127.0.0.1:2222');
+    assert.deepEqual(cfg2.hostRules, {
+      'manwacs.cc': 'DIRECT',
+    });
+  } finally {
+    const resetBody = JSON.stringify({ proxy: '', hostRules: {} });
+    await request(
+      'POST',
+      '/__proxy_config',
+      {
+        'Content-Type': 'application/json',
+        'Content-Length': String(Buffer.byteLength(resetBody)),
+      },
+      resetBody,
+    );
+  }
+});
+
+test('curl-impersonate path passes -x for proxy policy and --noproxy * for DIRECT when HTTPS_PROXY is set', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cors-proxy-imp-'));
+  const fakeCurlPath = path.join(tmpDir, 'fake_curl.js');
+  fs.writeFileSync(
+    fakeCurlPath,
+    `#!/usr/bin/env node\nprocess.stdout.write('HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n' + JSON.stringify(process.argv.slice(2)));\n`,
+    { mode: 0o755 },
+  );
+
+  // Pick a free ephemeral port for an isolated cors_proxy.js child
+  const probe = net.createServer();
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const customPort = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+
+  const child = spawn(process.execPath, [proxyScript], {
+    cwd: __dirname,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      PORT: String(customPort),
+      HTTPS_PROXY: 'http://127.0.0.1:2222',
+      CURL_IMPERSONATE_HOSTS: 'manga18.club',
+      CURL_IMPERSONATE_BIN: fakeCurlPath,
+    },
+  });
+
+  function customRequest(method, targetPath, headers = {}, body = '') {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: customPort,
+          path: targetPath,
+          method,
+          headers,
+        },
+        (res) => {
+          let data = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            data += chunk;
+          });
+          res.on('end', () => {
+            resolve({ statusCode: res.statusCode, headers: res.headers, body: data });
+          });
+        },
+      );
+      req.on('error', reject);
+      if (body) req.write(body);
+      req.end();
+    });
+  }
+
+  try {
+    let ready = false;
+    for (let i = 0; i < 20; i += 1) {
+      try {
+        const r = await customRequest('GET', '/__proxy_config');
+        if (r.statusCode === 200) {
+          ready = true;
+          break;
+        }
+      } catch (_) {}
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(ready, true, 'Isolated CORS proxy did not start on custom PORT');
+
+    // 1. Explicit custom proxy via X-Proxy-Target-Policy -> passes -x http://127.0.0.1:7890
+    const proxiedRes = await customRequest(
+      'GET',
+      '/https://manga18.club/manga/test',
+      { 'X-Proxy-Target-Policy': 'http://127.0.0.1:7890' },
+    );
+    assert.equal(proxiedRes.statusCode, 200);
+    const proxiedArgs = JSON.parse(proxiedRes.body);
+    const xIdx = proxiedArgs.indexOf('-x');
+    assert.notEqual(xIdx, -1, `Expected -x in args: ${JSON.stringify(proxiedArgs)}`);
+    assert.equal(proxiedArgs[xIdx + 1], 'http://127.0.0.1:7890');
+
+    // 2. Explicit DIRECT via X-Proxy-Target-Policy when HTTPS_PROXY is in env -> passes --noproxy *
+    const directRes = await customRequest(
+      'GET',
+      '/https://manga18.club/manga/test',
+      { 'X-Proxy-Target-Policy': 'DIRECT' },
+    );
+    assert.equal(directRes.statusCode, 200);
+    const directArgs = JSON.parse(directRes.body);
+    assert.equal(directArgs.indexOf('-x'), -1);
+    const noproxyIdx = directArgs.indexOf('--noproxy');
+    assert.notEqual(noproxyIdx, -1, `Expected --noproxy in args: ${JSON.stringify(directArgs)}`);
+    assert.equal(directArgs[noproxyIdx + 1], '*');
+  } finally {
+    child.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('resolveEffectiveProxyUrl respects priority: header > longest hostRule > default bypass > global proxy', () => {
+  const proxyModule = require('./cors_proxy.js');
+  try {
+    proxyModule._setConfigForTest('127.0.0.1:2222', {
+      'mangafuna.xyz': 'DIRECT',
+      'hi77-overseas.mangafuna.xyz': '127.0.0.1:7890',
+    });
+
+    // Built-in bypass hosts (with dot-boundary protection) when no hostRule/header matches
+    assert.equal(proxyModule.resolveEffectiveProxyUrl('www.51manga.com', ''), '');
+    assert.equal(proxyModule.resolveEffectiveProxyUrl('img1.baipiaoguai.org', ''), '');
+    assert.equal(proxyModule.resolveEffectiveProxyUrl('v4api.zaimanhua.com', ''), '');
+    assert.equal(proxyModule.resolveEffectiveProxyUrl('not51manga.com', ''), 'http://127.0.0.1:2222');
+    assert.equal(proxyModule.resolveEffectiveProxyUrl('fakezaimanhua.com', ''), 'http://127.0.0.1:2222');
+
+    // Longest .domain suffix match in hostRules
+    assert.equal(
+      proxyModule.resolveEffectiveProxyUrl('img.hi77-overseas.mangafuna.xyz', ''),
+      'http://127.0.0.1:7890',
+    );
+    assert.equal(proxyModule.resolveEffectiveProxyUrl('other.mangafuna.xyz', ''), '');
+
+    // Explicit hostRules overrides built-in bypass hosts
+    proxyModule._setConfigForTest('127.0.0.1:2222', {
+      'zaimanhua.com': 'http://127.0.0.1:7890',
+    });
+    assert.equal(
+      proxyModule.resolveEffectiveProxyUrl('v4api.zaimanhua.com', ''),
+      'http://127.0.0.1:7890',
+    );
+
+    // X-Proxy-Target-Policy header overrides both hostRules and built-in bypass
+    assert.equal(
+      proxyModule.resolveEffectiveProxyUrl('v4api.zaimanhua.com', 'DIRECT'),
+      '',
+    );
+    assert.equal(
+      proxyModule.resolveEffectiveProxyUrl('www.51manga.com', '127.0.0.1:8899'),
+      'http://127.0.0.1:8899',
+    );
+  } finally {
+    proxyModule._setConfigForTest('', {});
   }
 });

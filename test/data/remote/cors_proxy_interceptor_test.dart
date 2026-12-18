@@ -1,4 +1,9 @@
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/data/remote/cors_proxy_interceptor.dart';
+import 'package:comic_reader/data/remote/source_network_router.dart';
+import 'package:comic_reader/data/sources/copy_manga.dart';
+import 'package:comic_reader/data/sources/manhuagui_mobile.dart';
+import 'package:comic_reader/data/sources/manwaye.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -161,5 +166,66 @@ void main() {
       expect(options.headers.containsKey('user-agent'), isFalse);
       expect(options.headers['X-Proxy-User-Agent'], 'lowercase-ua');
     });
+
+    test(
+      'attaches X-Proxy-Target-Policy for explicit source policies and omits it for followGlobal',
+      () {
+        final router = SourceNetworkRouter()
+          ..update(
+            globalProxyEnabled: true,
+            globalProxyAddress: '127.0.0.1:2222',
+            sources: [ManhuaGuiMobile(), Manwaye(), CopyManga()],
+            configs: const {
+              'mhgm': SourceNetworkConfig(
+                proxyMode: SourceProxyMode.customProxy,
+                customProxy: '127.0.0.1:7890',
+              ),
+              'manwaye': SourceNetworkConfig(
+                proxyMode: SourceProxyMode.direct,
+              ),
+            },
+          );
+
+        final interceptor = CorsProxyInterceptor(isWeb: true, router: router);
+
+        final mhgmOptions = RequestOptions(
+          path: 'https://m.manhuagui.com/list/',
+          extra: {'sourceId': 'mhgm'},
+        );
+        interceptor.onRequest(mhgmOptions, handler);
+        expect(
+          mhgmOptions.headers['X-Proxy-Target-Policy'],
+          'http://127.0.0.1:7890',
+        );
+
+        final manwayeOptions = RequestOptions(
+          path: 'https://www.manwacs.cc/book/1',
+          extra: {'sourceId': 'manwaye'},
+        );
+        interceptor.onRequest(manwayeOptions, handler);
+        expect(manwayeOptions.headers['X-Proxy-Target-Policy'], 'DIRECT');
+
+        final copyOptions = RequestOptions(
+          path: 'https://www.mangacopy.com/comic/1',
+          extra: {'sourceId': 'copy'},
+        );
+        interceptor.onRequest(copyOptions, handler);
+        expect(
+          copyOptions.headers.containsKey('X-Proxy-Target-Policy'),
+          isFalse,
+        );
+
+        // Also resolves by original target host before rewriting options.path
+        // when extra['sourceId'] is absent (e.g. image/CDN requests).
+        final cdnOptions = RequestOptions(
+          path: 'https://eu.hamreus.com/ps1/1.jpg',
+        );
+        interceptor.onRequest(cdnOptions, handler);
+        expect(
+          cdnOptions.headers['X-Proxy-Target-Policy'],
+          'http://127.0.0.1:7890',
+        );
+      },
+    );
   });
 }
