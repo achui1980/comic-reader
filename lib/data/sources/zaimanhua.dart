@@ -70,6 +70,9 @@ class Zaimanhua extends MangaSource {
   String? get href => _baseUrl;
 
   @override
+  List<String> get extraProxyHosts => const ['zaimanhua.com'];
+
+  @override
   bool get needsProxy => false;
 
   @override

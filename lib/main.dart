@@ -1,18 +1,22 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get_it/get_it.dart';
 import 'package:comic_reader/app/app.dart';
 import 'package:comic_reader/app/di/injection.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/data/local/auth_store.dart';
 import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
 import 'package:comic_reader/data/local/download_manager.dart';
 import 'package:comic_reader/data/local/library_update_service.dart';
 import 'package:comic_reader/data/local/update_store.dart';
+import 'package:comic_reader/data/remote/source_network_router.dart';
+import 'package:comic_reader/data/sources/manga_source.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/presentation/common/login_dialog.dart';
 import 'package:comic_reader/app/router/app_router.dart';
@@ -21,43 +25,70 @@ import 'package:comic_reader/presentation/common/app_update_dialog.dart';
 
 /// Bypass SSL certificate verification for sites with problematic certs
 /// (e.g., manhuagui.com behind Cloudflare)
-/// Also configures HTTP proxy when enabled in settings.
+/// Also configures global and per-source HTTP proxy routing via [SourceNetworkRouter].
 class MyHttpOverrides extends HttpOverrides {
-  bool proxyEnabled;
-  String proxyAddress;
+  final SourceNetworkRouter router;
+  final bool? _isAndroidOverride;
 
-  MyHttpOverrides({this.proxyEnabled = false, this.proxyAddress = '127.0.0.1:2222'});
+  MyHttpOverrides({
+    bool? proxyEnabled,
+    String? proxyAddress,
+    SourceNetworkRouter? router,
+    bool? isAndroid,
+  })  : router = router ?? SourceNetworkRouter(),
+        _isAndroidOverride = isAndroid {
+    if (router == null || proxyEnabled != null || proxyAddress != null) {
+      this.router.updateGlobalProxy(
+            enabled: proxyEnabled ?? this.router.globalProxyEnabled,
+            address: proxyAddress ??
+                (router != null
+                    ? this.router.globalProxyAddress
+                    : '127.0.0.1:2222'),
+          );
+    }
+  }
 
-  /// Hosts that must never be routed through the configured HTTP proxy, even
-  /// when the proxy is enabled.
-  ///
-  /// Some sites refuse traffic from datacentre / VPN exit IPs. 51manga's origin
-  /// (openresty) IP-bans such exits and then answers every CDN cache MISS with a
-  /// 159-byte `403 Forbidden` page while cached URLs still return 200 — so the
-  /// failure looks intermittent rather than like a block. These sites are
-  /// reachable on a normal residential connection, so they go out direct.
-  ///
-  /// Matched by host suffix, so `51manga.com` also covers `www.` and `m.`.
-  static const Set<String> proxyBypassHosts = {
-    '51manga.com',
-    'baipiaoguai.org', // 51manga's image CDN — keep on the same exit IP as the pages
-  };
+  bool get proxyEnabled => router.globalProxyEnabled;
+  set proxyEnabled(bool value) {
+    router.updateGlobalProxy(enabled: value, address: router.globalProxyAddress);
+  }
+
+  String get proxyAddress => router.globalProxyAddress;
+  set proxyAddress(String value) {
+    router.updateGlobalProxy(enabled: router.globalProxyEnabled, address: value);
+  }
+
+  bool get _isAndroid => _isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+
+  /// Hosts that bypass the global HTTP proxy by default unless overridden per source.
+  static const Set<String> proxyBypassHosts =
+      SourceNetworkRouter.defaultBypassHosts;
 
   /// Whether [host] is covered by [proxyBypassHosts].
   ///
   /// Suffix match is anchored on a dot so `not51manga.com` does not match
   /// `51manga.com`.
-  static bool shouldBypassProxy(String host) {
-    final normalized = host.toLowerCase();
-    return proxyBypassHosts.any(
-      (domain) => normalized == domain || normalized.endsWith('.$domain'),
-    );
+  static bool shouldBypassProxy(String host) =>
+      SourceNetworkRouter.isDefaultBypassHost(host);
+
+  /// Update global proxy config at runtime (called from settings).
+  void updateProxy({required bool enabled, required String address}) {
+    router.updateGlobalProxy(enabled: enabled, address: address);
   }
 
-  /// Update proxy config at runtime (called from settings).
-  void updateProxy({required bool enabled, required String address}) {
-    proxyEnabled = enabled;
-    proxyAddress = address;
+  /// Update per-source proxy rules at runtime.
+  void updateSourceConfigs({
+    required Iterable<MangaSource> sources,
+    required Map<String, SourceNetworkConfig> configs,
+  }) {
+    router.updateSourceConfigs(sources: sources, configs: configs);
+  }
+
+  /// Resolve the `dart:io` `HttpClient.findProxy` directive for [uri].
+  String findProxy(Uri uri) {
+    return router
+        .resolveForHost(uri.host)
+        .toFindProxyString(isAndroid: _isAndroid);
   }
 
   @override
@@ -65,28 +96,26 @@ class MyHttpOverrides extends HttpOverrides {
     final client = super.createHttpClient(context);
     client.badCertificateCallback =
         (X509Certificate cert, String host, int port) => true;
-    client.findProxy = (uri) {
-      if (!proxyEnabled || proxyAddress.isEmpty) {
-        return 'DIRECT';
-      }
-      // Sites that reject proxy/VPN exit IPs must use the device's own route.
-      if (shouldBypassProxy(uri.host)) {
-        return 'DIRECT';
-      }
-      // Android emulator uses 10.0.2.2 to reach host machine's localhost.
-      var addr = proxyAddress;
-      if (Platform.isAndroid && (addr.startsWith('127.0.0.1') || addr.startsWith('localhost'))) {
-        addr = addr.replaceFirst(RegExp(r'127\.0\.0\.1|localhost'), '10.0.2.2');
-      }
-      return 'PROXY $addr';
-    };
+    client.findProxy = findProxy;
     return client;
+  }
+}
+
+Future<void> _syncWebProxyHostRules(SourceNetworkRouter router) async {
+  try {
+    await Dio().post(
+      'http://localhost:9090/__proxy_config',
+      data: {'hostRules': router.buildWebHostRules()},
+    );
+  } catch (e) {
+    debugPrint('[proxy] 启动同步 Web 分源代理规则失败: $e');
   }
 }
 
 void main() async {
   // Install HttpOverrides early (proxy config will be updated after settings load)
-  final httpOverrides = MyHttpOverrides();
+  final sourceNetworkRouter = SourceNetworkRouter();
+  final httpOverrides = MyHttpOverrides(router: sourceNetworkRouter);
   HttpOverrides.global = httpOverrides;
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -99,6 +128,7 @@ void main() async {
   ]);
 
   // Configure dependency injection
+  GetIt.instance.registerSingleton<SourceNetworkRouter>(sourceNetworkRouter);
   configureDependencies();
 
   // Register the HttpOverrides instance so settings can update it later
@@ -131,6 +161,7 @@ void main() async {
   final appSettings = await settingsStore.load();
   registry.setDisabledSources(appSettings.disabledSources);
   registry.setAdultUnlocked(appSettings.adultUnlocked);
+  registry.applyNetworkConfigs(appSettings.sourceNetworkConfigs);
   // On macOS, a stored custom download directory was originally granted
   // via FilePicker's NSOpenPanel, which under App Sandbox only remains
   // writable for the process lifetime. Resolve the persisted
@@ -140,7 +171,7 @@ void main() async {
   // set — if the user has reset to the platform default (downloadDirectory
   // == null), a stale bookmark from a previously-chosen directory must
   // never resurrect that old path.
-  if (Platform.isMacOS && appSettings.downloadDirectory != null) {
+  if (!kIsWeb && Platform.isMacOS && appSettings.downloadDirectory != null) {
     final resolvedBookmarkPath = await resolveDownloadDirectoryBookmark();
     ChapterCacheService.customDownloadDirectory =
         resolvedBookmarkPath ?? appSettings.downloadDirectory;
@@ -148,12 +179,25 @@ void main() async {
     ChapterCacheService.customDownloadDirectory = appSettings.downloadDirectory;
   }
 
-  // Apply proxy settings from persisted config
+  // Apply global and per-source proxy settings from persisted config
+  final networkRouter = GetIt.instance<SourceNetworkRouter>();
+  networkRouter.update(
+    globalProxyEnabled: appSettings.proxyEnabled,
+    globalProxyAddress: appSettings.proxyAddress,
+    sources: registry.all,
+    configs: appSettings.sourceNetworkConfigs,
+  );
   if (!kIsWeb) {
     httpOverrides.updateProxy(
       enabled: appSettings.proxyEnabled,
       address: appSettings.proxyAddress,
     );
+    httpOverrides.updateSourceConfigs(
+      sources: registry.all,
+      configs: appSettings.sourceNetworkConfigs,
+    );
+  } else {
+    unawaited(_syncWebProxyHostRules(networkRouter));
   }
 
   runApp(const ComicReaderApp());

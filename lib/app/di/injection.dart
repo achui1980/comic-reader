@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
 import 'package:comic_reader/data/remote/source_interceptor.dart';
+import 'package:comic_reader/data/remote/source_network_router.dart';
 import 'package:comic_reader/data/remote/cors_proxy_interceptor.dart';
 import 'package:comic_reader/data/remote/cloudflare_interceptor.dart';
 import 'package:comic_reader/data/remote/webview_fetcher.dart';
@@ -116,6 +117,10 @@ void configureDependencies() {
   );
 
   // HTTP Client
+  if (!getIt.isRegistered<SourceNetworkRouter>()) {
+    getIt.registerSingleton<SourceNetworkRouter>(SourceNetworkRouter());
+  }
+
   // WebView-based fetcher for Cloudflare JA3-bound sources (native only;
   // no-op stub on web). Registered so it can be warmed up / disposed elsewhere.
   final webViewFetcher = createWebViewFetcher();
