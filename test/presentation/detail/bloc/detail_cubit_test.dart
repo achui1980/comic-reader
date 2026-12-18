@@ -257,6 +257,94 @@ void main() {
         verifyNever(() => mockRepository.getChapterList(any(), any(), any()));
       },
     );
+
+    blocTest<DetailCubit, DetailState>(
+      'continues draining all remaining pages and deduplicates chapter ids '
+      'after retrying a mid-pagination failure',
+      build: build,
+      seed: () => DetailState(
+        chapters: [chapter('c1')],
+        canLoadMoreChapters: true,
+        chapterPage: 1,
+        chaptersError: 'page 2 failed',
+      ),
+      act: (cubit) => cubit.loadMoreChapters(),
+      setUp: () {
+        when(() => mockRepository.getChapterList(sourceId, mangaId, 2))
+            .thenAnswer((_) async => ChapterListResult(
+                  chapters: [chapter('c1'), chapter('c2')],
+                  canLoadMore: true,
+                ));
+        when(() => mockRepository.getChapterList(sourceId, mangaId, 3))
+            .thenAnswer((_) async => ChapterListResult(
+                  chapters: [chapter('c3')],
+                  canLoadMore: false,
+                ));
+      },
+      expect: () => [
+        isA<DetailState>()
+            .having((s) => s.chaptersLoading, 'chaptersLoading', true)
+            .having((s) => s.chaptersError, 'chaptersError', isNull),
+        isA<DetailState>()
+            .having((s) => s.chapters.map((c) => c.id).toList(),
+                'chapter ids after page 2', ['c1', 'c2'])
+            .having((s) => s.chaptersLoading, 'chaptersLoading', true)
+            .having((s) => s.canLoadMoreChapters, 'canLoadMoreChapters', true)
+            .having((s) => s.chapterPage, 'chapterPage', 2),
+        isA<DetailState>()
+            .having((s) => s.chapters.map((c) => c.id).toList(),
+                'chapter ids after page 3', ['c1', 'c2', 'c3'])
+            .having((s) => s.chaptersLoading, 'chaptersLoading', false)
+            .having((s) => s.canLoadMoreChapters, 'canLoadMoreChapters', false)
+            .having((s) => s.chapterPage, 'chapterPage', 3),
+      ],
+      verify: (_) {
+        verify(() => mockRepository.getChapterList(sourceId, mangaId, 2))
+            .called(1);
+        verify(() => mockRepository.getChapterList(sourceId, mangaId, 3))
+            .called(1);
+      },
+    );
+
+    blocTest<DetailCubit, DetailState>(
+      'preserves newly fetched pages and updates chapterPage when a subsequent '
+      'page fails during retry continuation',
+      build: build,
+      seed: () => DetailState(
+        chapters: [chapter('c1')],
+        canLoadMoreChapters: true,
+        chapterPage: 1,
+        chaptersError: 'page 2 failed',
+      ),
+      act: (cubit) => cubit.loadMoreChapters(),
+      setUp: () {
+        when(() => mockRepository.getChapterList(sourceId, mangaId, 2))
+            .thenAnswer((_) async => ChapterListResult(
+                  chapters: [chapter('c2')],
+                  canLoadMore: true,
+                ));
+        when(() => mockRepository.getChapterList(sourceId, mangaId, 3))
+            .thenThrow(Exception('page 3 failed'));
+      },
+      expect: () => [
+        isA<DetailState>()
+            .having((s) => s.chaptersLoading, 'chaptersLoading', true)
+            .having((s) => s.chaptersError, 'chaptersError', isNull),
+        isA<DetailState>()
+            .having((s) => s.chapters.map((c) => c.id).toList(),
+                'chapter ids after page 2', ['c1', 'c2'])
+            .having((s) => s.chaptersLoading, 'chaptersLoading', true)
+            .having((s) => s.canLoadMoreChapters, 'canLoadMoreChapters', true)
+            .having((s) => s.chapterPage, 'chapterPage', 2),
+        isA<DetailState>()
+            .having((s) => s.chapters.map((c) => c.id).toList(),
+                'chapter ids preserved on page 3 failure', ['c1', 'c2'])
+            .having((s) => s.chaptersLoading, 'chaptersLoading', false)
+            .having((s) => s.chaptersError, 'chaptersError', isNotNull)
+            .having((s) => s.canLoadMoreChapters, 'canLoadMoreChapters', true)
+            .having((s) => s.chapterPage, 'chapterPage', 2),
+      ],
+    );
   });
 
   group('收藏夹 chapterCount 与完结状态同步', () {
@@ -339,6 +427,60 @@ void main() {
       ));
 
       await cubit.loadChapters();
+
+      verify(
+        () => mockFavoritesStore.updateLatestChapter(
+          sourceId,
+          mangaId,
+          null,
+          chapterCount: 4,
+          isCompleted: true,
+        ),
+      ).called(1);
+      await cubit.close();
+    });
+
+    test('loadMoreChapters 断点续拉拿满全部章节后，已收藏漫画自动写回最新 chapterCount 与完结状态',
+        () async {
+      when(() => mockRepository.getChapterList(sourceId, mangaId, 2))
+          .thenAnswer((_) async => ChapterListResult(
+                chapters: [chapter('c2'), chapter('c3')],
+                canLoadMore: true,
+              ));
+      when(() => mockRepository.getChapterList(sourceId, mangaId, 3))
+          .thenAnswer((_) async => ChapterListResult(
+                chapters: [chapter('c4')],
+                canLoadMore: false,
+              ));
+      when(
+        () => mockFavoritesStore.updateLatestChapter(
+          sourceId,
+          mangaId,
+          any(),
+          chapterCount: any(named: 'chapterCount'),
+          updateTime: any(named: 'updateTime'),
+          isCompleted: any(named: 'isCompleted'),
+        ),
+      ).thenAnswer((_) async {});
+
+      final cubit = build();
+      cubit.emit(DetailState(
+        status: DetailStatus.loaded,
+        isFavorite: true,
+        manga: const MangaDetail(
+          id: mangaId,
+          sourceId: sourceId,
+          title: '老收藏',
+          coverUrl: 'u',
+          status: MangaStatus.completed,
+        ),
+        chapters: [chapter('c1')],
+        canLoadMoreChapters: true,
+        chapterPage: 1,
+        chaptersError: 'page 2 failed',
+      ));
+
+      await cubit.loadMoreChapters();
 
       verify(
         () => mockFavoritesStore.updateLatestChapter(

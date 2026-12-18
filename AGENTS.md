@@ -9,7 +9,7 @@
 
 ## Start Here (read this first, then TRUST it)
 - **This file is the authoritative architecture snapshot. On a fresh session, DO NOT spin up an explore/search agent to "rediscover" how the codebase is laid out — the map below (Architecture + Adding A New Data Source + the file index) is already the answer.** Only read specific source files when you are about to edit them or need an exact selector/signature. Reserve exploration for genuinely new/undocumented areas.
-- `README.md` is still the stock Flutter template. Treat `pubspec.yaml`, `lib/main.dart`, and `lib/app/di/injection.dart` as the real source of truth.
+- `README.md` is the user-facing Chinese overview; for code truth (deps, bootstrap, active sources), treat `pubspec.yaml`, `lib/main.dart`, and `lib/app/di/injection.dart` as authoritative.
 - The list of "which data sources exist / which services are wired" is intentionally NOT duplicated here (it rots). It lives in exactly two always-current places: `lib/data/sources/*.dart` (one file per source) and the `registry.register(...)` block in `lib/app/di/injection.dart`. `rtk ls lib/data/sources` + a quick read of the register block tells you the full active set in seconds — no explore agent needed.
 - A `graphify` knowledge graph exists at `graphify-out/`. `graph.html` is for a **human** to browse interactively; `GRAPH_REPORT.md` is a community index that is not useful for agent cold-start (prefer the architecture map in this file instead). After changing code, run `graphify update .` to refresh it (AST-only, no API cost).
 
@@ -106,14 +106,12 @@ This is the most common task in this repo. Steps:
 - `tools/prefetch_wasm_run.sh` fetches those binaries via curl (honours `HTTPS_PROXY`, 6 retries, sha256-verified, idempotent). Platform groups: `macos | ios | android | windows | linux`; no args = whatever the current host can build; `--all` = everything.
 - `native_libs/` is gitignored (~46 MB) and survives `flutter clean`. File names must stay exactly `wasm_run_dart-dynamic-<rust-target>` (no extension) — that is the lookup key.
 - In `local` mode there is **no network fallback**: a missing file raises `FileSystemException: Could not find binary.`
-- CI: `.github/workflows/release.yml` runs the script right before each `flutter build` (macOS/Windows/Android jobs).
+- CI: `.github/workflows/ci.yml` prefetches the Linux binary and exports `WASM_RUN_DART_DYNAMIC_LIBRARY` before `flutter test`; `.github/workflows/release.yml` runs the script right before each `flutter build` (macOS/Windows/Android jobs).
 - Upgrading `wasm_run` requires updating both `WASM_RUN_RELEASE` and the sha256 table in the script; copy them from `~/.pub-cache/hosted/pub.dev/wasm_run-<ver>/hook/build.dart` (`assetsSha256`).
-- **`flutter test` cannot load the native asset at all** (pre-existing limitation, unrelated to the `local`/`fetch` choice): the test VM doesn't expose code assets, so `flutter_rust_bridge` falls back to `DynamicLibrary.open('wasm_run_dart.framework/wasm_run_dart')` and every 花火 wasm test fails with `Failed to load dynamic library`. To run `test/data/repositories/hanabi_wasm_unscrambler_test.dart`, `hanabi_chapter_decryptor_test.dart`, or `chapter_image_pipeline_hanabi_test.dart` locally, stage the library where that `dlopen` looks, then clean up:
+- **`flutter test` does not auto-wire native code assets**, so `wasm_run` falls back to `WASM_RUN_DART_DYNAMIC_LIBRARY` (checked first) or `DynamicLibrary.open('wasm_run_dart.framework/wasm_run_dart')`. Pass the env var to run 花火 wasm tests (`hanabi_wasm_unscrambler_test.dart`, `hanabi_chapter_decryptor_test.dart`, `chapter_image_pipeline_hanabi_test.dart`) without staging temp directories:
   ```sh
-  mkdir -p wasm_run_dart.framework
-  cp native_libs/wasm_run_dart-dynamic-aarch64-apple-darwin wasm_run_dart.framework/wasm_run_dart
-  flutter test test/data/repositories/hanabi_wasm_unscrambler_test.dart   # 7/7 pass this way
-  rm -rf wasm_run_dart.framework
+  WASM_RUN_DART_DYNAMIC_LIBRARY="$PWD/native_libs/wasm_run_dart-dynamic-aarch64-apple-darwin" \
+    flutter test test/data/repositories/hanabi_wasm_unscrambler_test.dart
   ```
 
 ## ONNX Runtime Local Pods (`native_libs/onnxruntime_pods/`)

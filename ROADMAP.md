@@ -151,22 +151,13 @@
 
 ## 已知债务 / 风险速查
 
-| 严重度 | 问题 | 位置 |
-|---|---|---|
-| 🔴 | 无 i18n，UI 全硬编码中文 | 遍布 `presentation/` |
-| 🔴 | 敏感数据明文存储 | `local_storage_io/web.dart` |
-| 🟠 | 测试覆盖 6/31 源，核心 pipeline/UI 零测试 | `test/` |
-| 🟠 | 3 个上帝文件 | manga_image 730 / settings 719 / repository 713 |
-| 🟠 | 阅读预取弱：垂直零预取；水平 precache 走错缓存路径 | `horizontal_reader.dart:124` |
-| 🟡 | 3 处空 catch 静默吞错误 | webview_fetcher:474 等 |
-| 🟡 | injectable/build_runner 引了没用；两图片库重叠 | pubspec |
-| 🟡 | backup 漏 categories/auth/downloads/timeline | `backup_service.dart:13` |
-| 🔴 | JSON 落盘非原子（无 tmp+rename+flush），写入中崩溃丢整个文件 | `local_storage_io.dart:22` |
-| 🟠 | 章节分页中途失败会静默丢弃已累积的全部章节 | `detail_cubit.dart:115-117` |
-| 🟠 | PR 无任何 CI 门禁（零 analyze / 零 test / 无 pull_request 触发） | `.github/workflows/` |
-| 🟡 | `splitWidePages` / `cropBorders` 是死设置：可开关、能持久化、渲染层零引用 | `settings_store.dart:29,31` |
-
-> 下半部分 4 条来自 `docs/plans/2026-08-11-mihon-gap-improvement-plan.md`（阶段 0/1 覆盖）。
+| 状态 | 严重度 | 问题 | 位置 |
+|---|---|---|---|
+| 待办 | 🔴 | 无 i18n，UI 全硬编码中文 | 遍布 `presentation/` |
+| 进行中 | 🟠 | 数据源离线单测覆盖 16/38 源，其余 22 个源待补齐 | `test/data/sources/` |
+| 待办 | 🟡 | `splitWidePages` / `cropBorders` 字段保留但渲染层尚未实现（设置 UI 已隐藏死开关） | `settings_store.dart:29,31` |
+| 待办 | 🟡 | 新一轮近千行 UI/Bloc 文件待拆分 | `detail_screen` / `home_screen` / `search_screen` / `reader_bloc` / `chapter_cache_service` |
+| 已完成 | ✅ | 敏感数据迁移 `SecureStore`、首轮上帝文件拆分、阅读预取统一、`BackupService` 键完备性门禁、JSON 原子写、章节分页保留与断点续拉、PR/Push CI 硬门禁 | 见上方 `[x]` 项及 `.github/workflows/ci.yml` |
 
 ---
 
@@ -178,4 +169,4 @@
 3. 相关测试通过（`flutter test <test 文件>`）
 4. 勾选本文档对应项 + 更新 TODO 状态
 
-> 第 2/3 条目前只是**口头约定**，没有任何 CI 强制（三个 workflow 都不跑 analyze/test，也没有一个由 `pull_request` 触发）。`docs/plans/2026-08-11-mihon-gap-improvement-plan.md` 阶段 0 会新增 `.github/workflows/ci.yml` 把这两条变成 PR 硬门禁。届时本节改为「CI 自动校验，本地可选预跑」。
+> 第 2/3 条已由 `.github/workflows/ci.yml` 在每次 `push`（`main`）与 `pull_request` 时自动强制执行（含 `flutter analyze`、全量 `flutter test` 及 `node --test tools/cors_proxy.test.js`）。

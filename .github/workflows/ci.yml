@@ -1,0 +1,73 @@
+# Comic Reader - 日常持续集成门禁
+# 触发方式:
+#   1. 推送至 main 分支
+#   2. 发起或更新 Pull Request
+#   3. 手动触发 (workflow_dispatch)
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flutter-check:
+    name: Flutter Analyze & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache wasm_run prebuilt libs
+        uses: actions/cache@v4
+        with:
+          path: native_libs
+          key: wasm-run-linux-${{ hashFiles('tools/prefetch_wasm_run.sh') }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.41.6
+          cache: true
+
+      - name: Prefetch wasm_run prebuilt libs
+        run: bash tools/prefetch_wasm_run.sh linux
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Static analysis
+        run: flutter analyze
+
+      - name: Unit & widget tests
+        env:
+          WASM_RUN_DART_DYNAMIC_LIBRARY: ${{ github.workspace }}/native_libs/wasm_run_dart-dynamic-x86_64-unknown-linux-gnu
+        run: flutter test
+
+  cors-proxy-test:
+    name: CORS Proxy Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: tools/package-lock.json
+
+      - name: Install proxy dependencies
+        working-directory: tools
+        run: npm ci
+
+      - name: Run CORS proxy tests
+        run: node --test tools/cors_proxy.test.js

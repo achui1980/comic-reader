@@ -50,68 +50,88 @@ class DetailCubit extends Cubit<DetailState> {
     }
   }
 
+  static const int _maxChapterPages = 200;
+
   Future<void> loadChapters() async {
     emit(state.copyWith(chaptersLoading: true, clearChaptersError: true));
-    // Tracks whether at least the first page succeeded during *this* call,
-    // so the catch block below knows whether to reset pagination back to
-    // "retry from page 1" or leave the already-correct in-progress
-    // pagination state (canLoadMoreChapters/chapterPage) alone.
-    var firstPageSucceeded = false;
-    try {
-      // Some sources embed chapters directly in manga info (e.g., ManhuaGui)
-      if (state.manga != null && state.manga!.chapters.isNotEmpty) {
-        final embeddedChapters = state.manga!.chapters;
-        emit(state.copyWith(
-          chapters: embeddedChapters,
-          chaptersLoading: false,
-          canLoadMoreChapters: false,
-          chapterPage: 1,
-        ));
-        await _syncFavoriteChapterMetadata(embeddedChapters.length);
-        return;
-      }
-
-      final result = await _repository.getChapterList(sourceId, mangaId, 1);
-      firstPageSucceeded = true;
-      var allChapters = result.chapters;
-      var canLoadMore = result.canLoadMore;
-      var page = 1;
-
-      // Emit the first page immediately so the UI shows something fast.
+    // Some sources embed chapters directly in manga info (e.g., ManhuaGui)
+    if (state.manga != null && state.manga!.chapters.isNotEmpty) {
+      final embeddedChapters = state.manga!.chapters;
       emit(state.copyWith(
-        chapters: allChapters,
-        chaptersLoading: canLoadMore,
-        canLoadMoreChapters: canLoadMore,
-        chapterPage: page,
+        chapters: embeddedChapters,
+        chaptersLoading: false,
+        canLoadMoreChapters: false,
+        chapterPage: 1,
       ));
+      await _syncFavoriteChapterMetadata(embeddedChapters.length);
+      return;
+    }
 
+    await _drainRemainingChapterPages(
+      startPage: 0,
+      initialChapters: const [],
+      resetToPageZeroOnFirstFailure: true,
+    );
+  }
+
+  /// Retries/continues fetching remaining pages of chapters from where
+  /// pagination stopped. Serves as the manual "retry" action surfaced in the
+  /// UI when [DetailState.chaptersError] is set, eagerly draining all remaining
+  /// pages and syncing favorite metadata upon completion just like [loadChapters].
+  Future<void> loadMoreChapters() async {
+    if (state.chaptersLoading || !state.canLoadMoreChapters) return;
+    emit(state.copyWith(chaptersLoading: true, clearChaptersError: true));
+    await _drainRemainingChapterPages(
+      startPage: state.chapterPage,
+      initialChapters: state.chapters,
+      resetToPageZeroOnFirstFailure: false,
+    );
+  }
+
+  Future<void> _drainRemainingChapterPages({
+    required int startPage,
+    required List<ChapterItem> initialChapters,
+    required bool resetToPageZeroOnFirstFailure,
+  }) async {
+    var allChapters = List<ChapterItem>.from(initialChapters);
+    final seen = allChapters.map((c) => c.id).toSet();
+    var page = startPage;
+    var canLoadMore = true;
+    var anyPageSucceeded = false;
+
+    try {
       // The detail UI has no scroll-triggered lazy loading, so eagerly
       // fetch every remaining page here until the source reports no more.
-      final seen = allChapters.map((c) => c.id).toSet();
-      const maxPages = 200; // safety cap to avoid infinite loops
-      while (canLoadMore && page < maxPages) {
-        page++;
-        final next = await _repository.getChapterList(sourceId, mangaId, page);
+      while (canLoadMore && page < _maxChapterPages) {
+        final targetPage = page + 1;
+        final next =
+            await _repository.getChapterList(sourceId, mangaId, targetPage);
+        anyPageSucceeded = true;
+        page = targetPage;
         final newChapters =
             next.chapters.where((c) => seen.add(c.id)).toList();
         // A page can legitimately yield no new chapters even while the source
         // still has more pages — e.g. MangaDex filters out non-Chinese chapters
         // per page, so an all-foreign page collapses to empty. Keep paging as
         // long as the source reports more; only the source's own canLoadMore
-        // (plus the maxPages cap) decides when to stop. Bailing out on an empty
-        // page here would hide later Chinese chapters entirely.
+        // (plus the maxPages cap) decides when to stop.
         canLoadMore = next.canLoadMore;
-        if (newChapters.isEmpty) {
-          if (!canLoadMore) break;
-          continue;
+        if (newChapters.isNotEmpty) {
+          allChapters = [...allChapters, ...newChapters];
+          emit(state.copyWith(
+            chapters: allChapters,
+            chaptersLoading: canLoadMore,
+            canLoadMoreChapters: canLoadMore,
+            chapterPage: page,
+          ));
+        } else if (canLoadMore) {
+          emit(state.copyWith(
+            chapters: allChapters,
+            chaptersLoading: true,
+            canLoadMoreChapters: true,
+            chapterPage: page,
+          ));
         }
-        allChapters = [...allChapters, ...newChapters];
-        emit(state.copyWith(
-          chapters: allChapters,
-          chaptersLoading: canLoadMore,
-          canLoadMoreChapters: canLoadMore,
-          chapterPage: page,
-        ));
       }
 
       emit(state.copyWith(
@@ -124,48 +144,26 @@ class DetailCubit extends Cubit<DetailState> {
         await _syncFavoriteChapterMetadata(allChapters.length);
       }
     } catch (e) {
-      if (firstPageSucceeded) {
-        // A later page failed mid-pagination. The state already has the
-        // correct canLoadMoreChapters/chapterPage from the last successful
-        // page emit above, so leave them alone — loadMoreChapters() will
-        // retry the exact page that just failed.
-        emit(state.copyWith(chaptersLoading: false, chaptersError: e.toString()));
-      } else {
+      if (!anyPageSucceeded && resetToPageZeroOnFirstFailure) {
         // Not even page 1 succeeded. Force canLoadMoreChapters back to
         // true and chapterPage to 0 so loadMoreChapters() retries page 1
-        // (chapterPage + 1), regardless of whatever stale pagination state
-        // may be left over from a previous successful load (e.g. refresh()
-        // re-calling loadChapters() after chapters were already fully
-        // loaded once).
+        // (chapterPage + 1), regardless of stale pagination state left over
+        // from a previous successful load.
         emit(state.copyWith(
           chaptersLoading: false,
           chaptersError: e.toString(),
           canLoadMoreChapters: true,
           chapterPage: 0,
         ));
+      } else {
+        // A later page failed mid-pagination; state already holds the latest
+        // chapters, canLoadMoreChapters, and chapterPage from the last
+        // successful page emit above.
+        emit(state.copyWith(
+          chaptersLoading: false,
+          chaptersError: e.toString(),
+        ));
       }
-    }
-  }
-
-  /// Retries/continues fetching the next page of chapters. Used both for
-  /// (currently unused, no scroll-triggered lazy loading in the UI beyond
-  /// this) continued pagination and — more importantly — as the manual
-  /// "retry" action surfaced in the UI when [DetailState.chaptersError] is
-  /// set, since it naturally re-fetches whichever page last failed.
-  Future<void> loadMoreChapters() async {
-    if (state.chaptersLoading || !state.canLoadMoreChapters) return;
-    emit(state.copyWith(chaptersLoading: true, clearChaptersError: true));
-    try {
-      final nextPage = state.chapterPage + 1;
-      final result = await _repository.getChapterList(sourceId, mangaId, nextPage);
-      emit(state.copyWith(
-        chapters: [...state.chapters, ...result.chapters],
-        chaptersLoading: false,
-        canLoadMoreChapters: result.canLoadMore,
-        chapterPage: nextPage,
-      ));
-    } catch (e) {
-      emit(state.copyWith(chaptersLoading: false, chaptersError: e.toString()));
     }
   }
 

@@ -6,12 +6,12 @@
 
 <p align="center">
   <b>多源聚合漫画阅读器</b><br>
-  支持 macOS / iOS / Android / Web 多平台
+  支持 macOS / Windows / iOS / Android / Web 多平台
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Flutter-3.11+-blue?logo=flutter" alt="Flutter">
-  <img src="https://img.shields.io/badge/Platform-macOS%20|%20iOS%20|%20Android%20|%20Web-green" alt="Platform">
+  <img src="https://img.shields.io/badge/Platform-macOS%20|%20Windows%20|%20iOS%20|%20Android%20|%20Web-green" alt="Platform">
   <img src="https://img.shields.io/badge/License-MIT-yellow" alt="License">
 </p>
 
@@ -27,14 +27,13 @@
 | 拷贝漫画 | 综合漫画 | 科学上网 | [打开](https://www.mangacopy.com) |
 | E-Hentai | 综合漫画 | 科学上网 | [打开](https://e-hentai.org) |
 | 禁漫天堂 | 综合漫画 | 无需 CF 验证, 科学上网 | [打开](https://18comic.vip) |
-| 漫画柜 | 综合漫画 | 科学上网 | [打开](https://m.manhuagui.com) |
 | NHentai | 综合漫画 | 科学上网 | [打开](https://nhentai.to) |
 | 哔咔漫画 | 需账号登录 | Email/Password内置 | [打开](https://manhuabika.com) |
 | 绅士漫画 | 综合漫画 | 需 Cloudflare 验证 | [打开](https://www.wnacg.com) |
 | 漫画人 | 综合漫画 | 科学上网 | [打开](https://www.manhuaren.com) |
 | Hitomi.la | 综合漫画 | 科学上网 | [打开](https://hitomi.la) |
 | Komiic | 综合漫画 | 科学上网 | [打开](https://komiic.com) |
-| 漫画GUI | 综合漫画（移动端 API）| 科学上网 | [打开](https://m.manhuagui.com) |
+| 漫画柜 | 综合漫画（移动端） | 科学上网 | [打开](https://m.manhuagui.com) |
 | 在漫画 | 国漫 | - | [打开](https://www.zaimanhua.com) |
 | HotManga | 综合漫画 | 科学上网 | [打开](https://www.manga2026.com) |
 | IkanManhua | 综合漫画 | 科学上网 | [打开](https://ikanmanhua.org) |
@@ -57,9 +56,11 @@
 | 摸摸漫画 | 综合漫画 | - | [打开](https://mmero.com) |
 | 好看漫画 | 国内免费漫画站（MCCMS） | - | [打开](https://www.haokantxt.com) |
 | Bazuo 漫画 | 聚合站，支持日/周/月/年榜 | - | [打开](https://manga.bazuo.link) |
-| 51漫画 | MCCMS 站，章节图 AES 加密 | - | [打开](https://www.51manga.com) |
+| 51漫画 | MCCMS 站（源站已下线，已停用） | - | [打开](https://www.51manga.com) |
 | 漫蛙漫画 | MANWA，韩漫/条漫为主 | 科学上网 | [打开](https://www.manwacs.cc) |
 | 花火漫画 | 仅免费/普通章节 | **需自备账号**（弹窗内可跳转注册） | [打开](https://web.hanabimanga.com) |
+| 我的漫画 | 中文综合漫画聚合 | 需 Cloudflare 验证 | [打开](https://mycomic.com) |
+| 红果漫画 | 分类、榜单与单章阅读 | 科学上网 + macOS 本地助手 | [打开](https://reading.snssdk.com) |
 
 ### 阅读体验
 
@@ -107,6 +108,7 @@
 |------|------|------|
 | macOS | `ComicReader-x.x.x-macOS.dmg` | macOS 11.0 (Big Sur)+ |
 | Windows | `ComicReader-x.x.x-Windows.zip` | Windows 10+ |
+| Android | `ComicReader-x.x.x-Android-arm64-v8a.apk` / `armeabi-v7a.apk` | Android 7.0+ |
 
 #### macOS 安装说明
 
@@ -216,7 +218,9 @@ lib/
 │       ├── bazuo.dart              # Bazuo 漫画
 │       ├── manga51.dart            # 51漫画
 │       ├── manwaye.dart            # 漫蛙漫画
-│       └── hanabi_manga.dart       # 花火漫画（需登录）
+│       ├── hanabi_manga.dart       # 花火漫画（需登录）
+│       ├── mycomic.dart            # 我的漫画
+│       └── hongguo_manga.dart      # 红果漫画
 ├── domain/
 │   ├── entities/           # 领域实体
 │   └── repositories/       # 仓库接口
@@ -295,11 +299,10 @@ cp -n build/hongguo_key_helper/debug/hongguo-chapter-helper "$HOME/Library/Appli
 
 ## CI/CD
 
-项目使用 GitHub Actions 自动构建发布：
+项目使用 GitHub Actions 进行持续集成与自动构建发布：
 
-- **触发条件**：推送 `v*` tag 或手动触发
-- **产物**：macOS DMG + Windows zip
-- **发布**：自动上传到 GitHub Releases
+- **日常门禁（`.github/workflows/ci.yml`）**：`main` 分支推送与 Pull Request 自动运行 `flutter analyze`、全量 `flutter test`（含花火 WASM 解扰测试）及 Web CORS 代理单测
+- **版本发布（`.github/workflows/release.yml`）**：推送 `v*` tag 或手动触发，自动构建 macOS DMG、Windows zip、Android APK（`arm64-v8a` / `armeabi-v7a`）并上传到 GitHub Releases
 
 ```bash
 # 发布新版本
