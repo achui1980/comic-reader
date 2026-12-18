@@ -1,5 +1,27 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:comic_reader/data/local/local_storage.dart';
 import 'package:comic_reader/data/local/settings_store.dart';
+
+class _InMemoryLocalStorage implements LocalStorage {
+  final Map<String, Map<String, dynamic>> _store = {};
+
+  @override
+  Future<Map<String, dynamic>?> read(String name) async {
+    final value = _store[name];
+    if (value == null) return null;
+    return Map<String, dynamic>.from(value);
+  }
+
+  @override
+  Future<void> write(String name, Map<String, dynamic> data) async {
+    _store[name] = Map<String, dynamic>.from(data);
+  }
+
+  @override
+  Future<void> delete(String name) async {
+    _store.remove(name);
+  }
+}
 
 void main() {
   group('AppSettings.discoveryViewMode', () {
@@ -79,6 +101,112 @@ void main() {
         () {
       final restored = AppSettings.fromJson(<String, dynamic>{});
       expect(restored.downloadDirectory, isNull);
+    });
+  });
+
+  group('AppSettings.searchHistory', () {
+    test('defaults to empty list', () {
+      const settings = AppSettings();
+      expect(settings.searchHistory, isEmpty);
+    });
+
+    test('copyWith updates searchHistory', () {
+      const settings = AppSettings();
+      final updated = settings.copyWith(searchHistory: ['海贼王', '火影忍者']);
+      expect(updated.searchHistory, ['海贼王', '火影忍者']);
+    });
+
+    test('toJson/fromJson round-trip preserves searchHistory', () {
+      const settings = AppSettings(searchHistory: ['One Piece', 'Naruto']);
+      final json = settings.toJson();
+      expect(json['searchHistory'], ['One Piece', 'Naruto']);
+
+      final restored = AppSettings.fromJson(json);
+      expect(restored.searchHistory, ['One Piece', 'Naruto']);
+    });
+
+    test('fromJson tolerates missing/malformed values and filters blank entries',
+        () {
+      expect(AppSettings.fromJson(<String, dynamic>{}).searchHistory, isEmpty);
+      expect(
+        AppSettings.fromJson(<String, dynamic>{'searchHistory': 'not-a-list'})
+            .searchHistory,
+        isEmpty,
+      );
+      final restored = AppSettings.fromJson(<String, dynamic>{
+        'searchHistory': ['  海贼王  ', '', '   ', 123, null, '迷宫饭'],
+      });
+      expect(restored.searchHistory, ['海贼王', '迷宫饭']);
+    });
+  });
+
+  group('SettingsStore searchHistory helpers', () {
+    late _InMemoryLocalStorage storage;
+    late SettingsStore store;
+
+    setUp(() {
+      storage = _InMemoryLocalStorage();
+      store = SettingsStore(storage: storage);
+    });
+
+    test('addSearchHistory trims, ignores blanks, prepends and persists',
+        () async {
+      expect(await store.addSearchHistory('   '), isEmpty);
+
+      final afterFirst = await store.addSearchHistory('  海贼王  ');
+      expect(afterFirst, ['海贼王']);
+
+      final afterSecond = await store.addSearchHistory('迷宫饭');
+      expect(afterSecond, ['迷宫饭', '海贼王']);
+
+      // Reload from fresh store instance to verify persistence under 'settings'
+      final reloaded = await SettingsStore(storage: storage).load();
+      expect(reloaded.searchHistory, ['迷宫饭', '海贼王']);
+    });
+
+    test('addSearchHistory deduplicates case-insensitively and moves to front',
+        () async {
+      await store.addSearchHistory('One Piece');
+      await store.addSearchHistory('Naruto');
+      final updated = await store.addSearchHistory('  one piece ');
+
+      expect(updated, ['one piece', 'Naruto']);
+    });
+
+    test('addSearchHistory truncates to maxItems (default 20)', () async {
+      for (var i = 1; i <= 25; i++) {
+        await store.addSearchHistory('keyword_$i');
+      }
+      final loaded = await store.load();
+      expect(loaded.searchHistory.length, 20);
+      expect(loaded.searchHistory.first, 'keyword_25');
+      expect(loaded.searchHistory.last, 'keyword_6');
+    });
+
+    test('removeSearchHistory deletes matching item and persists', () async {
+      await store.addSearchHistory('A');
+      await store.addSearchHistory('B');
+      await store.addSearchHistory('C');
+
+      final remaining = await store.removeSearchHistory('B');
+      expect(remaining, ['C', 'A']);
+
+      final reloaded = await SettingsStore(storage: storage).load();
+      expect(reloaded.searchHistory, ['C', 'A']);
+    });
+
+    test('clearSearchHistory empties history and preserves other settings',
+        () async {
+      await store.save(const AppSettings(
+        proxyEnabled: true,
+        searchHistory: ['A', 'B'],
+      ));
+
+      await store.clearSearchHistory();
+
+      final reloaded = await SettingsStore(storage: storage).load();
+      expect(reloaded.searchHistory, isEmpty);
+      expect(reloaded.proxyEnabled, isTrue);
     });
   });
 }
