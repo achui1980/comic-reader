@@ -47,6 +47,8 @@ class AppSettings {
   /// Absolute path to a user-chosen download storage directory. `null`
   /// means use the platform default (see `ChapterCacheService._cachePath`).
   final String? downloadDirectory;
+  /// 本地最近搜索历史记录（最新在前）。
+  final List<String> searchHistory;
 
   const AppSettings({
     this.themeMode = AppThemeMode.system,
@@ -67,6 +69,7 @@ class AppSettings {
     this.discoveryViewMode = DiscoveryViewMode.grid,
     this.mangaTranslationEnabled = false,
     this.downloadDirectory,
+    this.searchHistory = const [],
   });
 
   AppSettings copyWith({
@@ -88,6 +91,7 @@ class AppSettings {
     DiscoveryViewMode? discoveryViewMode,
     bool? mangaTranslationEnabled,
     Object? downloadDirectory = _unset,
+    List<String>? searchHistory,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -111,6 +115,7 @@ class AppSettings {
       downloadDirectory: identical(downloadDirectory, _unset)
           ? this.downloadDirectory
           : downloadDirectory as String?,
+      searchHistory: searchHistory ?? this.searchHistory,
     );
   }
 
@@ -133,9 +138,19 @@ class AppSettings {
         'discoveryViewMode': discoveryViewMode.index,
         'mangaTranslationEnabled': mangaTranslationEnabled,
         'downloadDirectory': downloadDirectory,
+        'searchHistory': searchHistory,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final rawHistory = json['searchHistory'];
+    final parsedHistory = rawHistory is List
+        ? rawHistory
+            .whereType<String>()
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+
     return AppSettings(
       themeMode: AppThemeMode.values[json['themeMode'] as int? ?? 3],
       layoutMode: LayoutMode.values[json['layoutMode'] as int? ?? 1],
@@ -161,6 +176,7 @@ class AppSettings {
       mangaTranslationEnabled:
           json['mangaTranslationEnabled'] as bool? ?? false,
       downloadDirectory: json['downloadDirectory'] as String?,
+      searchHistory: parsedHistory,
     );
   }
 }
@@ -188,5 +204,41 @@ class SettingsStore {
   Future<void> save(AppSettings settings) async {
     _cache = settings;
     await _storage.write(_key, settings.toJson());
+  }
+
+  /// 新增一条搜索历史记录：去除首尾空白、忽略空串、忽略大小写去重置顶，最多保留 [maxItems] 条。
+  Future<List<String>> addSearchHistory(
+    String query, {
+    int maxItems = 20,
+  }) async {
+    final current = await load();
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      return List<String>.unmodifiable(current.searchHistory);
+    }
+    final normalized = trimmed.toLowerCase();
+    final updated = <String>[
+      trimmed,
+      ...current.searchHistory.where((item) => item.toLowerCase() != normalized),
+    ].take(maxItems).toList(growable: false);
+    await save(current.copyWith(searchHistory: updated));
+    return updated;
+  }
+
+  /// 删除指定搜索历史词条并保存。
+  Future<List<String>> removeSearchHistory(String query) async {
+    final current = await load();
+    final normalized = query.trim().toLowerCase();
+    final updated = current.searchHistory
+        .where((item) => item != query && item.toLowerCase() != normalized)
+        .toList(growable: false);
+    await save(current.copyWith(searchHistory: updated));
+    return updated;
+  }
+
+  /// 清空全部搜索历史记录并保存。
+  Future<void> clearSearchHistory() async {
+    final current = await load();
+    await save(current.copyWith(searchHistory: const []));
   }
 }

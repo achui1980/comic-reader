@@ -44,7 +44,14 @@ class SourceSearchSlice extends Equatable {
   }
 
   @override
-  List<Object?> get props => [sourceId, status, results, currentPage, hasMore, errorMessage];
+  List<Object?> get props => [
+        sourceId,
+        status,
+        results,
+        currentPage,
+        hasMore,
+        errorMessage,
+      ];
 }
 
 class SearchState extends Equatable {
@@ -56,26 +63,37 @@ class SearchState extends Equatable {
   final int currentPage;
   final bool hasMore;
   final String? errorMessage;
+  final Map<String, String> filters;
 
   // --- Cross-source (aggregate) fields ---
   /// When true, the search fans out over every enabled source and results are
-  /// grouped per source in [slices]. When false, only the single [sourceId]
-  /// path is used (legacy behavior).
+  /// grouped per source in [slices] and cross-source works in [aggregatedGroups].
   final bool aggregateMode;
 
   /// Per-source slices keyed by sourceId. Only populated in aggregate mode.
   final Map<String, SourceSearchSlice> slices;
 
-  // --- AI (natural-language search) fields ---
-  /// When true, submitting the query first runs it through the AI intent
-  /// parser (#15) to extract search keywords before searching. Falls back to a
-  /// plain search when AI is unusable or extraction fails.
-  final bool aiMode;
+  /// 流式增量聚合分组后的跨源同作品列表。
+  final List<WorkGroup> aggregatedGroups;
 
-  /// Human-readable note of how the AI interpreted the last query (e.g. the
-  /// original natural-language input and the extracted keyword). Empty when AI
-  /// was not used or did not alter the query.
+  /// 聚合搜索已完成（成功或失败）的数据源数量。
+  final int completedSourcesCount;
+
+  /// 聚合搜索本次调度的数据源总数。
+  final int totalSourcesCount;
+
+  /// 聚合搜索超时或失败的数据源数量。
+  final int failedSourcesCount;
+
+  /// 当前是否仍有搜索请求在后台进行中（用于展示顶部细进度条）。
+  final bool isSearching;
+
+  // --- AI (natural-language search) fields ---
+  final bool aiMode;
   final String aiInterpretation;
+
+  // --- Local search history ---
+  final List<String> searchHistory;
 
   const SearchState({
     this.status = SearchStatus.initial,
@@ -85,15 +103,21 @@ class SearchState extends Equatable {
     this.currentPage = 1,
     this.hasMore = true,
     this.errorMessage,
+    this.filters = const {},
     this.aggregateMode = false,
     this.slices = const {},
+    this.aggregatedGroups = const [],
+    this.completedSourcesCount = 0,
+    this.totalSourcesCount = 0,
+    this.failedSourcesCount = 0,
+    this.isSearching = false,
     this.aiMode = false,
     this.aiInterpretation = '',
+    this.searchHistory = const [],
   });
 
-  /// Flattened, de-duplicated results across all source slices, ordered by the
-  /// slice insertion order (registry.enabled order). Only meaningful in
-  /// aggregate mode.
+  /// Flattened results across all source slices, ordered by the slice insertion
+  /// order (registry.enabled order). Only meaningful in aggregate mode.
   List<MangaSummary> get aggregatedResults {
     final out = <MangaSummary>[];
     for (final slice in slices.values) {
@@ -114,10 +138,18 @@ class SearchState extends Equatable {
     int? currentPage,
     bool? hasMore,
     String? errorMessage,
+    bool clearError = false,
+    Map<String, String>? filters,
     bool? aggregateMode,
     Map<String, SourceSearchSlice>? slices,
+    List<WorkGroup>? aggregatedGroups,
+    int? completedSourcesCount,
+    int? totalSourcesCount,
+    int? failedSourcesCount,
+    bool? isSearching,
     bool? aiMode,
     String? aiInterpretation,
+    List<String>? searchHistory,
   }) {
     return SearchState(
       status: status ?? this.status,
@@ -126,11 +158,19 @@ class SearchState extends Equatable {
       sourceId: sourceId ?? this.sourceId,
       currentPage: currentPage ?? this.currentPage,
       hasMore: hasMore ?? this.hasMore,
-      errorMessage: errorMessage ?? this.errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      filters: filters ?? this.filters,
       aggregateMode: aggregateMode ?? this.aggregateMode,
       slices: slices ?? this.slices,
+      aggregatedGroups: aggregatedGroups ?? this.aggregatedGroups,
+      completedSourcesCount:
+          completedSourcesCount ?? this.completedSourcesCount,
+      totalSourcesCount: totalSourcesCount ?? this.totalSourcesCount,
+      failedSourcesCount: failedSourcesCount ?? this.failedSourcesCount,
+      isSearching: isSearching ?? this.isSearching,
       aiMode: aiMode ?? this.aiMode,
       aiInterpretation: aiInterpretation ?? this.aiInterpretation,
+      searchHistory: searchHistory ?? this.searchHistory,
     );
   }
 
@@ -143,9 +183,16 @@ class SearchState extends Equatable {
         currentPage,
         hasMore,
         errorMessage,
+        filters,
         aggregateMode,
         slices,
+        aggregatedGroups,
+        completedSourcesCount,
+        totalSourcesCount,
+        failedSourcesCount,
+        isSearching,
         aiMode,
         aiInterpretation,
+        searchHistory,
       ];
 }
