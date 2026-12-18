@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
 import 'package:comic_reader/data/remote/cloudflare_interceptor.dart';
-import 'package:comic_reader/data/sources/jm_comic.dart';
 import 'package:comic_reader/data/sources/manga_source.dart';
 import 'package:comic_reader/data/sources/wu55comic.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
@@ -59,20 +58,16 @@ class FetchPipeline {
       // If the interceptor already converted it to CloudflareException, rethrow
       if (e.error is CloudflareException) rethrow;
       // Manual detection for 403 without interceptor catching it
-      if (e.response?.statusCode == 403) {
-        final body = e.response?.data?.toString() ?? '';
-        if (body.contains('cloudflare') || body.contains('Cloudflare') ||
-            body.contains('cf_chl_opt') || body.contains('challenges.cloudflare.com')) {
-          throw DioException(
-            requestOptions: e.requestOptions,
-            response: e.response,
-            type: DioExceptionType.unknown,
-            error: CloudflareException(
-              sourceId: source.id,
-              url: source.cloudflareUrl ?? image.url,
-            ),
-          );
-        }
+      if (_isCloudflareChallenge403(e.response)) {
+        throw DioException(
+          requestOptions: e.requestOptions,
+          response: e.response,
+          type: DioExceptionType.unknown,
+          error: CloudflareException(
+            sourceId: source.id,
+            url: source.cloudflareUrl ?? image.url,
+          ),
+        );
       }
       // Non-CF error — don't block chapter loading
       debugPrint('[_preflightImageCf] Non-CF error: $e');
@@ -83,8 +78,9 @@ class FetchPipeline {
     }
   }
 
-  /// Execute a request with domain fallback for JMComic and domain discovery for Wu55Comic.
-  /// If request fails with a network/timeout error, switches to next domain and retries.
+  /// Execute a request with automatic fallback domain rotation for any
+  /// multi-domain [MangaSource] (`maxDomainRetries > 0`) and dynamic publisher
+  /// domain discovery for [Wu55Comic].
   ///
   /// 支持自动登录的源（如哔咔）返回 401 时，说明本地缓存的 token 已过期：
   /// 重新登录后用新 token 重建请求并重试一次。
@@ -114,15 +110,18 @@ class FetchPipeline {
     MangaSource source,
     FetchConfig Function() rebuildConfig,
   ) async {
-    if (source is! JmComic && source is! Wu55Comic) {
-      return _httpClient.execute(config);
-    }
-
     // For Wu55Comic: try execute, on failure attempt domain discovery + retry
+    // (skip discovery when user explicitly pinned customBaseUrl or hit CF challenge)
     if (source is Wu55Comic) {
+      if (source.customBaseUrl != null) {
+        return _httpClient.execute(config);
+      }
       try {
         return await _httpClient.execute(config);
       } catch (e) {
+        if (e is DioException && _isCloudflareError(e)) {
+          rethrow;
+        }
         debugPrint('[Wu55] Request failed: $e, trying domain discovery...');
         try {
           final discoveryConfig = source.prepareDomainDiscoveryFetch();
@@ -140,33 +139,74 @@ class FetchPipeline {
       }
     }
 
-    // For JmComic: rotate through fallback domains
-    final jmSource = source as JmComic;
-    Object? lastError;
+    final maxRetries = source.maxDomainRetries;
+    if (maxRetries <= 0) {
+      return _httpClient.execute(config);
+    }
 
-    for (int attempt = 0; attempt <= jmSource.maxDomainRetries; attempt++) {
+    for (int attempt = 0; attempt <= maxRetries; attempt++) {
       try {
-        final effectiveConfig = attempt == 0 ? config : mergeHeaders(rebuildConfig(), source);
+        final effectiveConfig =
+            attempt == 0 ? config : mergeHeaders(rebuildConfig(), source);
         return await _httpClient.execute(effectiveConfig);
       } on DioException catch (e) {
-        lastError = e;
-        if (e.type == DioExceptionType.connectionTimeout ||
-            e.type == DioExceptionType.sendTimeout ||
-            e.type == DioExceptionType.receiveTimeout ||
-            e.type == DioExceptionType.connectionError) {
-          debugPrint('[JMC Fallback] Domain failed (${e.type}), switching to next domain...');
-          jmSource.switchToNextDomain();
-          continue;
+        if (!_shouldSwitchDomain(e)) {
+          rethrow;
         }
-        // Non-timeout errors (e.g., 403) — also try next domain
-        if (e.response?.statusCode == 403 || e.response?.statusCode == 502 || e.response?.statusCode == 503) {
-          debugPrint('[JMC Fallback] HTTP ${e.response?.statusCode}, switching domain...');
-          jmSource.switchToNextDomain();
-          continue;
+        debugPrint(
+          '[Domain Fallback] ${source.id} (${source.effectiveBaseUrl}) failed '
+          'with ${e.response?.statusCode ?? e.type}, switching to next domain...',
+        );
+        source.switchToNextDomain();
+        if (attempt == maxRetries) {
+          rethrow;
         }
-        rethrow;
       }
     }
-    throw lastError ?? Exception('All JMC domains exhausted');
+
+    throw StateError('Unreachable domain fallback exit for ${source.id}');
+  }
+
+  bool _isCloudflareChallenge403(Response? response) {
+    if (response == null || response.statusCode != 403) return false;
+    final cfMitigated =
+        response.headers.value('cf-mitigated')?.toLowerCase() ?? '';
+    if (cfMitigated.contains('challenge')) {
+      return true;
+    }
+    final body = (response.data?.toString() ?? '').toLowerCase();
+    return body.contains('cloudflare') ||
+        body.contains('cf_chl_opt') ||
+        body.contains('cf-browser-verification') ||
+        body.contains('challenges.cloudflare.com') ||
+        body.contains('just a moment...');
+  }
+
+  bool _isCloudflareError(DioException e) {
+    return e.error is CloudflareException ||
+        _isCloudflareChallenge403(e.response);
+  }
+
+  bool _shouldSwitchDomain(DioException e) {
+    if (_isCloudflareError(e)) {
+      return false;
+    }
+    if (e.type == DioExceptionType.connectionTimeout ||
+        e.type == DioExceptionType.sendTimeout ||
+        e.type == DioExceptionType.receiveTimeout ||
+        e.type == DioExceptionType.connectionError) {
+      return true;
+    }
+    final statusCode = e.response?.statusCode;
+    if (statusCode == 403) {
+      return true;
+    }
+    if (statusCode == 502 ||
+        statusCode == 503 ||
+        statusCode == 504 ||
+        (statusCode != null && statusCode >= 520 && statusCode <= 526)) {
+      return true;
+    }
+    return false;
   }
 }
