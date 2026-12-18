@@ -158,6 +158,7 @@
 | 待办 | 🟡 | `splitWidePages` / `cropBorders` 字段保留但渲染层尚未实现（设置 UI 已隐藏死开关） | `settings_store.dart:29,31` |
 | 待办 | 🟡 | 新一轮近千行 UI/Bloc 文件待拆分 | `detail_screen` / `home_screen` / `search_screen` / `reader_bloc` / `chapter_cache_service` |
 | 已完成 | ✅ | 敏感数据迁移 `SecureStore`、首轮上帝文件拆分、阅读预取统一、`BackupService` 键完备性门禁、JSON 原子写、章节分页保留与断点续拉、PR/Push CI 硬门禁 | 见上方 `[x]` 项及 `.github/workflows/ci.yml` |
+| 已完成 | ✅ | 通用多域名回退 + 分源网络策略 + 全源连通性巡检脚本（`MangaSource` 候选域名自动轮换、`SourceNetworkRouter` 原生/Web 分源代理与自定义主域名设置、`tools/manual_checks/check_all_sources.dart`） | `source_network_router.dart` / `fetch_pipeline.dart` / `source_network_dialog.dart` / `tools/manual_checks/check_all_sources.dart` |
 
 ---
 

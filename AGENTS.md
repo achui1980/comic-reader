@@ -25,13 +25,20 @@
 
 ## Test And Verification Quirks
 - Manual live-network verification scripts live under `tools/manual_checks/` (e.g. `tools/manual_checks/verify_jmc_api.dart`, `tools/manual_checks/verify_pica_images.dart`, `tools/manual_checks/verify_ehentai_chapter.dart`, and `tools/manual_checks/check_jmc_chapters.dart`) and are meant to be run explicitly with `dart run tools/manual_checks/...`. All files under `test/` are offline unit/widget tests runnable via `flutter test`.
+- `tools/manual_checks/check_all_sources.dart` is an on-demand full-source discovery health check driven via `flutter test` (outside `test/`, so default `flutter test` never triggers it in CI). It replaces Flutter test's mock `HttpOverrides` with `MyHttpOverrides` + `SourceNetworkRouter` in `setUpAll` and probes `repository.getDiscovery` with bounded concurrency:
+  ```sh
+  flutter test --no-pub --reporter expanded tools/manual_checks/check_all_sources.dart \
+    --dart-define=PROXY=127.0.0.1:7890 \
+    --dart-define=SOURCES=mhgm,manwaye
+  ```
+  Optional `--dart-define` flags: `PROXY` (empty = direct), `SOURCES` (comma-separated IDs; empty = all enabled sources), `INCLUDE_DISABLED=true`, `CONCURRENCY=6`, `TIMEOUT_SEC=12`, `STRICT=true`.
 - `tools/manual_checks/verify_pica_images.dart` expects an upstream proxy, and its file header documents the intended form: `HTTPS_PROXY="http://127.0.0.1:2222" dart run tools/manual_checks/verify_pica_images.dart`.
 
 ## Architecture
 - App startup is in `lib/main.dart`: it installs permissive `HttpOverrides`, calls `configureDependencies()`, initializes `DownloadManager` and `AuthStore`, restores per-source auth into every registered source, applies persisted disabled sources and proxy settings, then calls `runApp(const ComicReaderApp())`.
 - Dependency injection is manual in `lib/app/di/injection.dart`. `injectable`, `build_runner`, and `injectable_generator` are present in `pubspec.yaml`, but there are no generated DI files in the repo; when adding services or sources, register them manually there.
 - The source-plugin boundary is `lib/data/sources/manga_source.dart`. Concrete sources live in `lib/data/sources/*.dart`, and the active set is assembled in `SourceRegistry` during `configureDependencies()`.
-- `lib/data/repositories/manga_repository_impl.dart` is the core fetch pipeline: it merges stored auth headers into requests, routes all network access through `HttpClient`, handles JMComic domain fallback, expands paginated chapter fetches, and resolves E-Hentai image-page indirection.
+- `lib/data/repositories/manga_repository_impl.dart` (+ `fetch_pipeline.dart`) is the core fetch pipeline: it merges stored auth headers into requests, routes all network access through `HttpClient`, handles generic multi-domain fallback (`customBaseUrl` / `fallbackBaseUrls`) plus Wu55 dynamic domain discovery, expands paginated chapter fetches, and resolves E-Hentai image-page indirection.
 - `HttpClient.execute()` (`lib/data/remote/http_client.dart`) is the single exit for every request. On native it can route a request through the WebView-fetch channel instead of Dio when `extra['useWebViewFetch'] == true` and `extra['cloudflareUrl']` is set (see Cloudflare section).
 - Routing lives in `lib/app/router/app_router.dart` and `lib/app/router/routes.dart`. The shell tabs are home, discovery, and settings; search/detail/reader/webview are full-screen routes outside the shell. `routes.dart` helpers (`detailPath`/`readerPath`/`webviewPath`) `Uri.encodeComponent` each path param, so a `mangaId`/`chapterId` may contain a slash only if the source's own id already avoids literal slashes — do not build these routes by hand.
 
@@ -45,6 +52,7 @@
 | Source registry (active set) | `lib/data/sources/source_registry.dart` |
 | Core fetch pipeline (prepare→HTTP→parse) | `lib/data/repositories/manga_repository_impl.dart` |
 | Single network exit (Dio + WebView-fetch) | `lib/data/remote/http_client.dart` |
+| Per-source proxy router & config | `lib/data/remote/source_network_router.dart`, `lib/core/models/source_network_config.dart` |
 | Cloudflare WebView fetcher (native) | `lib/data/remote/webview_fetcher_native.dart` (+ `_stub`/conditional `webview_fetcher.dart`) |
 | Request config model | `lib/core/models/fetch_config.dart` |
 | Domain entities | `lib/domain/entities/` (`manga.dart`, `chapter.dart`, `plugin_info.dart`; re-exported via `entities.dart`) |
@@ -93,8 +101,11 @@ This is the most common task in this repo. Steps:
 
 ## Platform And Storage Quirks
 - Native builds trust all SSL certs in `MyHttpOverrides`; when proxying on Android emulators, `127.0.0.1`/`localhost` is rewritten to `10.0.2.2`.
+- Per-source proxy routing and domain fallback:
+  - `SourceNetworkRouter` (`lib/data/remote/source_network_router.dart`) compiles global proxy settings, built-in `defaultBypassHosts`, each source's `associatedHosts` (`href` + `cloudflareUrl` + `candidateBaseUrls` + `extraProxyHosts`), and persisted `SourceNetworkConfig` (`followGlobal` / `direct` / `useGlobalProxy` / `customProxy`) into deterministic suffix-matched proxy rules. Native applies them in `MyHttpOverrides.findProxy`; Web syncs `hostRules` to `POST /__proxy_config` and attaches per-request `X-Proxy-Target-Policy` in `CorsProxyInterceptor`.
+  - Any `MangaSource` can declare `fallbackBaseUrls` (and `extraProxyHosts` for image CDNs) alongside user-configurable `customBaseUrl`. `MangaSource.candidateBaseUrls` orders `[customBaseUrl, defaultBaseUrl, ...fallbackBaseUrls]` and `FetchPipeline.executeWithFallback()` automatically rotates domains on network timeouts, connection errors, non-CF 403, and 502/503/504/520-526 responses (skipping rotation on Cloudflare challenge pages).
 - Web requests are expected to flow through the local CORS proxy at `http://localhost:9090/`. `CorsProxyInterceptor`, `ImageProxy`, the web settings UI, and the Pica token registration flow all depend on that server being up.
-- `tools/cors_proxy.js` also supports dynamic upstream proxy changes through `GET/POST /__proxy_config`, and `tools/run_web.sh` starts it with `HTTPS_PROXY="http://127.0.0.1:2222"` by default.
+- `tools/cors_proxy.js` also supports dynamic upstream proxy and per-host policy changes through `GET/POST /__proxy_config` (plus per-request `X-Proxy-Target-Policy`), and `tools/run_web.sh` starts it with `HTTPS_PROXY="http://127.0.0.1:2222"` by default.
 - Cloudflare handling is platform-specific: native uses `flutter_inappwebview` to capture cookies automatically, while web falls back to the manual cookie-paste flow in `lib/presentation/webview/webview_web.dart`.
 - Persistent app state is JSON in the app documents directory on native (`lib/data/local/local_storage_io.dart`) and `window.localStorage` keys prefixed with `comic_reader_` on web (`lib/data/local/local_storage_web.dart`).
 - Chapter downloads and local image cache are native-only. `ChapterCacheService` is effectively a no-op on web.
