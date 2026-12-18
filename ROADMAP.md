@@ -154,7 +154,7 @@
 | 状态 | 严重度 | 问题 | 位置 |
 |---|---|---|---|
 | 待办 | 🔴 | 无 i18n，UI 全硬编码中文 | 遍布 `presentation/` |
-| 进行中 | 🟠 | 数据源离线单测覆盖 16/38 源，其余 22 个源待补齐 | `test/data/sources/` |
+| 已完成 | ✅ | 数据源离线单测全覆盖（38/38 源均具备 `prepare*/parse*` 离线单测） | `test/data/sources/` |
 | 待办 | 🟡 | `splitWidePages` / `cropBorders` 字段保留但渲染层尚未实现（设置 UI 已隐藏死开关） | `settings_store.dart:29,31` |
 | 待办 | 🟡 | 新一轮近千行 UI/Bloc 文件待拆分 | `detail_screen` / `home_screen` / `search_screen` / `reader_bloc` / `chapter_cache_service` |
 | 已完成 | ✅ | 敏感数据迁移 `SecureStore`、首轮上帝文件拆分、阅读预取统一、`BackupService` 键完备性门禁、JSON 原子写、章节分页保留与断点续拉、PR/Push CI 硬门禁 | 见上方 `[x]` 项及 `.github/workflows/ci.yml` |

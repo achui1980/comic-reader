@@ -557,14 +557,26 @@ class HotManga extends MangaSource {
       );
     }
 
-    final decrypted = aesDecrypt(encryptedData, key);
-    final imageList = _parseJson(decrypted) as List;
+    List<dynamic> imageList = const [];
+    try {
+      final decrypted = aesDecrypt(encryptedData, key);
+      final parsed = _parseJson(decrypted);
+      if (parsed is List) {
+        imageList = parsed;
+      }
+    } catch (_) {
+      imageList = const [];
+    }
 
-    final images = imageList.map((item) {
-      final url =
-          (item['url'] as String).replaceAll(_imageUrlPattern, '.c1500x.');
-      return ChapterImage(url: url, headers: _imageHeaders);
-    }).toList();
+    final images = imageList
+        .whereType<Map>()
+        .map((item) => item['url'])
+        .whereType<String>()
+        .map((rawUrl) {
+          final url = rawUrl.replaceAll(_imageUrlPattern, '.c1500x.');
+          return ChapterImage(url: url, headers: _imageHeaders);
+        })
+        .toList();
 
     return ChapterResult(
       chapter: Chapter(

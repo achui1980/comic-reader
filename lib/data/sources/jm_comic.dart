@@ -389,7 +389,11 @@ class JmComic extends MangaSource {
 
     final chTitle = data['name']?.toString() ?? '';
     final imageNames = (data['images'] as List?)?.cast<String>() ?? [];
-    final seriesId = data['series_id']?.toString() ?? mangaId;
+    final rawSeriesId = data['series_id']?.toString();
+    final seriesId =
+        (rawSeriesId == null || rawSeriesId.isEmpty || rawSeriesId == '0')
+            ? mangaId
+            : rawSeriesId;
 
     // Build image URLs
     final images = <ChapterImage>[];

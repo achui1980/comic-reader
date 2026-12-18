@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/data/sources/manga_source.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
@@ -8,6 +10,19 @@ class Zaimanhua extends MangaSource {
   static const String sourceId = 'zaimanhua';
   static const String _baseUrl = 'https://www.zaimanhua.com';
   static const String _apiUrl = 'https://v4api.zaimanhua.com';
+
+  Map<String, dynamic>? _asMap(dynamic value) {
+    if (value is Map<String, dynamic>) return value;
+    if (value is Map) return Map<String, dynamic>.from(value);
+    if (value is String && value.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(value);
+        if (decoded is Map<String, dynamic>) return decoded;
+        if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+    }
+    return null;
+  }
 
   /// Common query parameters required by the API.
   Map<String, dynamic> _commonParams() {
@@ -121,15 +136,15 @@ class Zaimanhua extends MangaSource {
 
   @override
   List<MangaSummary> parseDiscovery(dynamic response) {
-    final data = response as Map<String, dynamic>;
-    if (data['errno'] != 0) return [];
+    final data = _asMap(response);
+    if (data == null || data['errno'] != 0) return [];
 
-    final comicList =
-        (data['data'] as Map<String, dynamic>)['comicList'] as List?;
+    final payload = _asMap(data['data']);
+    final comicList = payload?['comicList'] as List?;
     if (comicList == null) return [];
 
-    return comicList.map((item) {
-      final comic = item as Map<String, dynamic>;
+    return comicList.whereType<Map>().map((raw) {
+      final comic = Map<String, dynamic>.from(raw);
       return MangaSummary(
         id: comic['comic_py'] as String? ?? comic['id'].toString(),
         sourceId: sourceId,
@@ -162,14 +177,15 @@ class Zaimanhua extends MangaSource {
 
   @override
   List<MangaSummary> parseSearch(dynamic response) {
-    final data = response as Map<String, dynamic>;
-    if (data['errno'] != 0) return [];
+    final data = _asMap(response);
+    if (data == null || data['errno'] != 0) return [];
 
-    final list = (data['data'] as Map<String, dynamic>)['list'] as List?;
+    final payload = _asMap(data['data']);
+    final list = payload?['list'] as List?;
     if (list == null) return [];
 
-    return list.map((item) {
-      final comic = item as Map<String, dynamic>;
+    return list.whereType<Map>().map((raw) {
+      final comic = Map<String, dynamic>.from(raw);
       return MangaSummary(
         id: comic['comic_py'] as String? ?? comic['id'].toString(),
         sourceId: sourceId,
@@ -198,8 +214,10 @@ class Zaimanhua extends MangaSource {
 
   @override
   MangaDetail parseMangaInfo(dynamic response, String mangaId) {
-    final data = response as Map<String, dynamic>;
-    if (data['errno'] != 0) {
+    final data = _asMap(response);
+    final payload = data != null && data['errno'] == 0 ? _asMap(data['data']) : null;
+    final comicInfo = payload != null ? _asMap(payload['comicInfo']) : null;
+    if (comicInfo == null) {
       return MangaDetail(
         id: mangaId,
         sourceId: sourceId,
@@ -207,9 +225,6 @@ class Zaimanhua extends MangaSource {
         coverUrl: '',
       );
     }
-
-    final comicInfo =
-        (data['data'] as Map<String, dynamic>)['comicInfo'] as Map<String, dynamic>;
 
     final title = comicInfo['title'] as String? ?? '';
     final coverUrl = comicInfo['cover'] as String? ?? '';
@@ -351,8 +366,10 @@ class Zaimanhua extends MangaSource {
   @override
   ChapterResult parseChapter(
       dynamic response, String mangaId, String chapterId, int page) {
-    final data = response as Map<String, dynamic>;
-    if (data['errno'] != 0) {
+    final data = _asMap(response);
+    final payload = data != null && data['errno'] == 0 ? _asMap(data['data']) : null;
+    final chapterInfo = payload != null ? _asMap(payload['chapterInfo']) : null;
+    if (chapterInfo == null) {
       return ChapterResult(
         chapter: Chapter(
           id: chapterId,
@@ -362,9 +379,6 @@ class Zaimanhua extends MangaSource {
         ),
       );
     }
-
-    final chapterInfo =
-        (data['data'] as Map<String, dynamic>)['chapterInfo'] as Map<String, dynamic>;
 
     final title = chapterInfo['title'] as String? ?? '';
     final pageUrls = chapterInfo['page_url'] as List?;

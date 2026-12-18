@@ -266,6 +266,9 @@ class HComic extends MangaSource {
       final closeIdx = segment.lastIndexOf('}]');
       if (closeIdx == -1) return null;
       jsContent = segment.substring(0, closeIdx);
+      if (jsContent.endsWith('}')) {
+        jsContent = jsContent.substring(0, jsContent.length - 1);
+      }
     }
 
     // Wrap in braces to make it a complete object: `{comics:[...], pages:{...}}`
