@@ -1,4 +1,5 @@
 import 'package:comic_reader/app/theme/app_theme.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'local_storage.dart';
 
 /// Reading layout mode.
@@ -49,6 +50,8 @@ class AppSettings {
   final String? downloadDirectory;
   /// 本地最近搜索历史记录（最新在前）。
   final List<String> searchHistory;
+  /// 按数据源 ID 存储的分源网络与自定义域名配置（默认项不落盘）。
+  final Map<String, SourceNetworkConfig> sourceNetworkConfigs;
 
   const AppSettings({
     this.themeMode = AppThemeMode.system,
@@ -70,6 +73,7 @@ class AppSettings {
     this.mangaTranslationEnabled = false,
     this.downloadDirectory,
     this.searchHistory = const [],
+    this.sourceNetworkConfigs = const {},
   });
 
   AppSettings copyWith({
@@ -92,6 +96,7 @@ class AppSettings {
     bool? mangaTranslationEnabled,
     Object? downloadDirectory = _unset,
     List<String>? searchHistory,
+    Map<String, SourceNetworkConfig>? sourceNetworkConfigs,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -116,6 +121,7 @@ class AppSettings {
           ? this.downloadDirectory
           : downloadDirectory as String?,
       searchHistory: searchHistory ?? this.searchHistory,
+      sourceNetworkConfigs: sourceNetworkConfigs ?? this.sourceNetworkConfigs,
     );
   }
 
@@ -139,6 +145,10 @@ class AppSettings {
         'mangaTranslationEnabled': mangaTranslationEnabled,
         'downloadDirectory': downloadDirectory,
         'searchHistory': searchHistory,
+        'sourceNetworkConfigs': <String, dynamic>{
+          for (final entry in sourceNetworkConfigs.entries)
+            if (!entry.value.isDefault) entry.key: entry.value.toJson(),
+        },
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -150,6 +160,21 @@ class AppSettings {
             .where((e) => e.isNotEmpty)
             .toList(growable: false)
         : const <String>[];
+
+    final rawSourceConfigs = json['sourceNetworkConfigs'];
+    final parsedSourceConfigs = <String, SourceNetworkConfig>{};
+    if (rawSourceConfigs is Map) {
+      rawSourceConfigs.forEach((key, value) {
+        if (key is String && key.trim().isNotEmpty && value is Map) {
+          final cfg = SourceNetworkConfig.fromJson(
+            Map<String, dynamic>.from(value),
+          );
+          if (!cfg.isDefault) {
+            parsedSourceConfigs[key] = cfg;
+          }
+        }
+      });
+    }
 
     return AppSettings(
       themeMode: AppThemeMode.values[json['themeMode'] as int? ?? 3],
@@ -177,6 +202,7 @@ class AppSettings {
           json['mangaTranslationEnabled'] as bool? ?? false,
       downloadDirectory: json['downloadDirectory'] as String?,
       searchHistory: parsedHistory,
+      sourceNetworkConfigs: parsedSourceConfigs,
     );
   }
 }

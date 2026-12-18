@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:comic_reader/core/models/source_network_config.dart';
 import 'package:comic_reader/data/local/local_storage.dart';
 import 'package:comic_reader/data/local/settings_store.dart';
 
@@ -207,6 +208,59 @@ void main() {
       final reloaded = await SettingsStore(storage: storage).load();
       expect(reloaded.searchHistory, isEmpty);
       expect(reloaded.proxyEnabled, isTrue);
+    });
+  });
+
+  group('SettingsStore sourceNetworkConfigs persistence', () {
+    late _InMemoryLocalStorage storage;
+    late SettingsStore store;
+
+    setUp(() {
+      storage = _InMemoryLocalStorage();
+      store = SettingsStore(storage: storage);
+    });
+
+    test('persists non-default sourceNetworkConfigs and drops default/invalid entries',
+        () async {
+      await store.save(const AppSettings(
+        sourceNetworkConfigs: {
+          'manwa': SourceNetworkConfig(
+            proxyMode: SourceProxyMode.useGlobalProxy,
+            customBaseUrl: 'https://www.manwacs.cc',
+          ),
+          'default_src': SourceNetworkConfig(),
+        },
+      ));
+
+      final reloaded = await SettingsStore(storage: storage).load();
+      expect(reloaded.sourceNetworkConfigs.keys, ['manwa']);
+      expect(
+        reloaded.sourceNetworkConfigs['manwa'],
+        const SourceNetworkConfig(
+          proxyMode: SourceProxyMode.useGlobalProxy,
+          customBaseUrl: 'https://www.manwacs.cc',
+        ),
+      );
+    });
+
+    test('fromJson ignores non-Map values and default entries inside sourceNetworkConfigs',
+        () {
+      final restored = AppSettings.fromJson({
+        'sourceNetworkConfigs': {
+          'valid': {
+            'proxyMode': 'direct',
+          },
+          'default_entry': {
+            'proxyMode': 'followGlobal',
+          },
+          'bad_entry': 'not-a-map',
+        },
+      });
+      expect(restored.sourceNetworkConfigs.keys, ['valid']);
+      expect(
+        restored.sourceNetworkConfigs['valid']?.proxyMode,
+        SourceProxyMode.direct,
+      );
     });
   });
 }
