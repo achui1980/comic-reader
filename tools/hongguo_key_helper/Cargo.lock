@@ -1790,6 +1790,7 @@ name = "hongguo-key-helper"
 version = "0.1.0"
 dependencies = [
  "hongguo-reader-demo",
+ "http",
  "serde_json",
 ]
 

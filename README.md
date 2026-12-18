@@ -258,16 +258,23 @@ Web 端由于浏览器跨域限制，需要本地 CORS 代理：
 
 ---
 
-## 红果漫画密钥注册（macOS）
+## 红果漫画本地章节助手（macOS）
 
-红果漫画复用本机 `~/soft/hongguo-reader-demo` 的设备身份、签名器和密钥库。首次配置或更新密钥注册助手时，需在项目根目录执行：
+红果漫画的章节正文使用本机 `~/soft/hongguo-reader-demo` 已验证的新协议。请先在小说阅读器中完成新协议配置，确保以下文件存在：
+
+- `~/Library/Application Support/hongguo-reader-demo-novel-protocol/novel-profile.json`：完整游客身份、Cookie 和配套密钥。
+- `~/Library/Application Support/hongguo-reader-demo/runtime.json`：CA 和包装密钥文件路径。
+
+在项目根目录编译并安装章节助手（不覆盖旧密钥注册助手）：
 
 ```bash
-cargo build --manifest-path tools/hongguo_key_helper/Cargo.toml --target-dir build/hongguo_key_helper
-cp -n build/hongguo_key_helper/debug/hongguo-key-helper "$HOME/Library/Application Support/hongguo-reader-demo/runtime-assets/hongguo-key-helper"
+cargo build --manifest-path tools/hongguo_key_helper/Cargo.toml --target-dir build/hongguo_key_helper --bin hongguo-chapter-helper
+cp -n build/hongguo_key_helper/debug/hongguo-chapter-helper "$HOME/Library/Application Support/hongguo-reader-demo/runtime-assets/hongguo-chapter-helper"
 ```
 
-`cp -n` 不会覆盖已有助手；更新时须先确认旧文件可替换。注册结果不明确时，保留待确认标记，并按桌面阅读器的恢复流程检查，应用不会自动重试。
+`cp -n` 不会覆盖已有文件；更新时须先确认旧章节助手可替换。漫画客户端只调用助手的 `--chapter <book_id> <chapter_id>` 只读模式，不注册设备或密钥、不写入小说资料，也不自动重试注册。缺少配置、注册待确认或密钥版本变化时，请先在小说阅读器中处理。详情和目录保留原链路，章节图片仍由漫画客户端下载并认证解密。
+
+章节正文请求直连新协议服务（验证 TLS，不使用 App 代理）；图片请求仍使用漫画客户端的本机代理配置。编译工具依赖本机相邻的 `~/soft/hongguo-reader-demo` 源码，本功能目前仅支持 macOS。
 
 ---
 

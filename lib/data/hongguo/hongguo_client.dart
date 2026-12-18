@@ -9,8 +9,6 @@ import 'package:image/image.dart' as image;
 
 import 'hongguo_chapter.dart';
 import 'hongguo_crypto.dart';
-import 'hongguo_decoder.dart';
-import 'hongguo_key_recovery.dart';
 
 abstract class HongguoClient {
   Future<HongguoChapter> loadChapter(String bookId, String chapterId);
@@ -22,17 +20,20 @@ class HongguoLocalClient implements HongguoClient {
   static const _timeout = Duration(seconds: 45);
   static const _fallbackLc = '101';
   static const _regionOrigin = 'https://reading.snssdk.com';
-  static final _keyRecovery = HongguoKeyRecovery();
   final String proxyAddress;
-  final Future<int> Function()? _registerKeyOverride;
+  final String? chapterHelperPath;
+  final String? runtimeRoot;
   Map<String, dynamic>? _runtime;
   HttpClient? _httpClient;
   String? _httpClientCa;
+  final _chapterProcesses = <Process>{};
+  bool _closed = false;
 
   HongguoLocalClient({
     this.proxyAddress = '127.0.0.1:2222',
-    Future<int> Function()? registerKey,
-  }) : _registerKeyOverride = registerKey {
+    this.chapterHelperPath,
+    this.runtimeRoot,
+  }) {
     validateProxy(proxyAddress);
   }
 
@@ -87,7 +88,8 @@ class HongguoLocalClient implements HongguoClient {
     if (home == null || home.isEmpty) {
       throw StateError('无法找到用户目录');
     }
-    final root = '$home/Library/Application Support/hongguo-reader-demo';
+    final root =
+        runtimeRoot ?? '$home/Library/Application Support/hongguo-reader-demo';
     final runtime = await _readObject('$root/runtime.json');
     final identity = await _readObject('$root/identity.json');
     final deviceId = identity['device_id'];
@@ -167,116 +169,67 @@ class HongguoLocalClient implements HongguoClient {
   @override
   Future<HongguoChapter> loadChapter(String bookId, String chapterId) async {
     validateIds(bookId, chapterId);
+    if (_closed) throw StateError('红果客户端已关闭');
     if (!Platform.isMacOS) throw UnsupportedError('红果阅读目前仅支持 macOS');
     final home = Platform.environment['HOME'];
     if (home == null || home.isEmpty) throw StateError('无法找到用户目录');
-    final root = '$home/Library/Application Support/hongguo-reader-demo';
-    final runtime = await _readObject('$root/runtime.json');
-    final identity = await _readObject('$root/identity.json');
-    final deviceId = identity['device_id'];
-    final installId = identity['install_id'];
-    if (deviceId is! String ||
-        installId is! String ||
-        !RegExp(r'^[0-9]{1,24}$').hasMatch(deviceId) ||
-        !RegExp(r'^[0-9]{1,24}$').hasMatch(installId)) {
-      throw const FormatException('本机红果设备配置无效');
+    final root =
+        runtimeRoot ?? '$home/Library/Application Support/hongguo-reader-demo';
+    // 正文独立使用小说新协议的身份、Cookie 和配套密钥，绝不自动注册。
+    final helper =
+        chapterHelperPath ?? '$root/runtime-assets/hongguo-chapter-helper';
+    if (!await File(helper).exists()) {
+      throw StateError('请先安装红果章节助手（参见 README.md）');
     }
-    final uri = Uri.https('reading.snssdk.com', '/reading/reader/full/v/', {
-      'device_platform': 'android',
-      'os': 'android',
-      'ssmix': 'a',
-      '_rticket': DateTime.now().millisecondsSinceEpoch.toString(),
-      'channel': 'huawei_8662_64',
-      'aid': '8662',
-      'app_name': 'novelread',
-      'version_code': '74332',
-      'version_name': '7.4.3.32',
-      'device_type': 'sdk_gphone64_arm64',
-      'os_api': '34',
-      'os_version': '14',
-      'host_abi': 'arm64-v8a',
-      'device_id': deviceId,
-      'iid': installId,
-      'book_id': bookId,
-      'item_id': chapterId,
-      'key_register_ts': '0',
-      'req_type': '1',
-      'unlock_mode': '1',
-    });
-    final headers = <String, String>{
-      'User-Agent': 'com.phoenix.read/74332 (Linux; Android 14)',
-      'Accept-Encoding': 'identity',
-      'Accept': '*/*',
-      'Host': 'reading.snssdk.com',
-      'lc': readLc(),
-    };
-    Future<Map<String, dynamic>> fetchChapter() async {
-      final freshUri = uri.replace(
-        queryParameters: {
-          ...uri.queryParameters,
-          '_rticket': DateTime.now().millisecondsSinceEpoch.toString(),
-        },
-      );
-      final signedHeaders = <String, String>{
-        ...headers,
-        ...await _sign(freshUri, headers, runtime, deviceId, installId, home),
-      };
-      final data = await _get(freshUri, runtime, headers: signedHeaders);
-      final response = jsonDecode(utf8.decode(data));
-      if (response is! Map<String, dynamic>) {
-        throw const FormatException('章节响应格式无效');
+    final process = await Process.start(helper, [
+      '--chapter',
+      bookId,
+      chapterId,
+    ]);
+    _chapterProcesses.add(process);
+    try {
+      if (_closed) throw StateError('红果客户端已关闭');
+      await process.stdin.close();
+      final results = await Future.wait<Object>([
+        _readHelperOutput(process.stdout, 4 * 1024 * 1024),
+        _readHelperOutput(process.stderr, 4096),
+        process.exitCode,
+      ], eagerError: true).timeout(const Duration(seconds: 60));
+      if (_closed) throw StateError('红果客户端已关闭');
+      if (results[2] != 0) {
+        final message = utf8.decode(results[1] as Uint8List).trim();
+        throw StateError(message.isEmpty ? '红果章节助手执行失败' : message);
       }
-      return response;
-    }
-
-    final response = await _keyRecovery.fetch(
-      fetchChapter,
-      _registerKeyOverride ?? () => _registerKey(root),
-    );
-    if (response['code'] != 0) {
-      final code = response['code'];
-      throw FormatException('章节请求失败（业务码 ${code is int ? code : "未知"}）');
-    }
-    final chapterData = response['data'];
-    if (chapterData is! Map ||
-        chapterData['crypt_status'] != 0 ||
-        chapterData['compress_status'] != 0) {
-      final status = chapterData is Map ? chapterData['crypt_status'] : null;
-      if (status == 2) {
-        throw const FormatException('章节返回未知的密钥注册挑战（crypt_status=2）');
+      final bytes = results[0] as Uint8List;
+      if (bytes.isEmpty) throw const FormatException('章节助手返回空内容');
+      final decoded = jsonDecode(utf8.decode(bytes));
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('章节助手响应格式无效');
       }
-      throw FormatException(
-        '章节暂不可读取（crypt_status=${status is int ? status : "未知"}）',
-      );
+      final chapter = HongguoChapter.fromJson(decoded, chapterId);
+      final runtime = await _readObject('$root/runtime.json');
+      if (_closed) throw StateError('红果客户端已关闭');
+      _runtime = runtime;
+      return chapter;
+    } finally {
+      _chapterProcesses.remove(process);
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
     }
-    final version = chapterData['key_version'].toString();
-    if (!RegExp(r'^[0-9]{1,24}$').hasMatch(version)) {
-      throw const FormatException('章节密钥版本无效');
-    }
-    final wrapped = await _readObject(
-      '$root/keys/$deviceId-$installId/$version.json',
-    );
-    final keyPath = runtime['HG_WRAPPING_KEY_FILE'];
-    if (keyPath is! String || keyPath.isEmpty) {
-      throw const FormatException('密钥配置无效');
-    }
-    final key = await File(keyPath).readAsBytes();
-    final chapter = HongguoDecoder.decode(response, chapterId, key, wrapped);
-    _runtime = runtime;
-    return chapter;
   }
 
-  static Future<int> _registerKey(String root) async {
-    final helper = '$root/runtime-assets/hongguo-key-helper';
-    final result = await Process.run(helper, const <String>[]);
-    if (result.exitCode != 0) {
-      throw StateError('章节密钥注册失败；请检查本地配置和待确认标记');
+  static Future<Uint8List> _readHelperOutput(
+    Stream<List<int>> stream,
+    int limit,
+  ) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final part in stream) {
+      if (bytes.length + part.length > limit) {
+        throw const FormatException('章节助手响应超过大小限制');
+      }
+      bytes.add(part);
     }
-    final version = int.tryParse((result.stdout as String).trim());
-    if (version == null || version <= 0) {
-      throw const FormatException('章节密钥注册结果无效');
-    }
-    return version;
+    return bytes.takeBytes();
   }
 
   @override
@@ -299,13 +252,22 @@ class HongguoLocalClient implements HongguoClient {
     return result;
   }
 
-  /// 释放复用的 HTTP 连接。
+  /// 终止章节助手并释放复用的 HTTP 连接。
   void close() {
+    _closed = true;
+    for (final process in _chapterProcesses) {
+      process.kill(ProcessSignal.sigkill);
+    }
+    _resetHttpClient();
+  }
+
+  void _resetHttpClient() {
     _httpClient?.close(force: true);
     _httpClient = null;
   }
 
   HttpClient _clientFor(String ca) {
+    if (_closed) throw StateError('红果客户端已关闭');
     final cached = _httpClient;
     if (cached != null && _httpClientCa == ca) return cached;
     cached?.close(force: true);
@@ -423,7 +385,7 @@ class HongguoLocalClient implements HongguoClient {
       return builder.takeBytes();
     } catch (_) {
       // 失败时丢弃整个连接池，避免残留坏连接。
-      close();
+      _resetHttpClient();
       rethrow;
     }
   }

@@ -14,13 +14,15 @@ void main() {
       final source = HongguoManga();
       final client = HongguoLocalClient(
         proxyAddress: Platform.environment['HONGGUO_PROXY'] ?? '127.0.0.1:2222',
-        registerKey: () async => throw StateError('实时测试不执行密钥注册'),
       );
       Uri uriFor(FetchConfig config) => Uri.parse(config.url).replace(
-            queryParameters: config.queryParameters
-                ?.map((key, value) => MapEntry(key, value.toString())),
-          );
-      final detail = await client.loadJson(uriFor(source.prepareMangaInfoFetch(bookId)));
+        queryParameters: config.queryParameters?.map(
+          (key, value) => MapEntry(key, value.toString()),
+        ),
+      );
+      final detail = await client.loadJson(
+        uriFor(source.prepareMangaInfoFetch(bookId)),
+      );
       final data = detail['data'] as Map;
       expect(data['book_name'], '最后一个阴阳先生');
       final response = await client.loadJson(
@@ -28,12 +30,18 @@ void main() {
       );
       final chapters = source.parseChapterList(response, bookId).chapters;
       expect(chapters.length, greaterThan(3));
-      expect(chapters.length,
-          ((response['data'] as Map)['item_data_list'] as List).length);
-      expect(chapters.map((chapter) => chapter.id),
-          contains(data['first_chapter_item_id'].toString()));
-      expect(chapters.map((chapter) => chapter.id),
-          contains(data['last_chapter_item_id'].toString()));
+      expect(
+        chapters.length,
+        ((response['data'] as Map)['item_data_list'] as List).length,
+      );
+      expect(
+        chapters.map((chapter) => chapter.id),
+        contains(data['first_chapter_item_id'].toString()),
+      );
+      expect(
+        chapters.map((chapter) => chapter.id),
+        contains(data['last_chapter_item_id'].toString()),
+      );
     },
     skip: Platform.environment['HONGGUO_LIVE_DIRECTORY'] != '1',
     timeout: const Timeout(Duration(minutes: 3)),
@@ -44,7 +52,6 @@ void main() {
     () async {
       final client = HongguoLocalClient(
         proxyAddress: Platform.environment['HONGGUO_PROXY'] ?? '127.0.0.1:2222',
-        registerKey: () async => throw StateError('实时测试不执行密钥注册'),
       );
       final chapter = await client.loadChapter(
         '7012224788982664228',
