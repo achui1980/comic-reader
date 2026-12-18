@@ -64,6 +64,7 @@ class ReadingHistoryStore {
   static const Duration _defaultDebounceDuration = Duration(milliseconds: 650);
 
   Map<String, dynamic>? _cache;
+  Future<Map<String, dynamic>>? _loadingData;
   Timer? _debounceTimer;
   bool _dirty = false;
   Future<void>? _inFlightWrite;
@@ -75,8 +76,13 @@ class ReadingHistoryStore {
         _saveDebounceDuration = saveDebounceDuration;
 
   Future<Map<String, dynamic>> _getData() async {
-    _cache ??= await _storage.read(_key) ?? {};
-    return _cache!;
+    if (_cache != null) return _cache!;
+    _loadingData ??= () async {
+      _cache ??= await _storage.read(_key) ?? <String, dynamic>{};
+      return _cache!;
+    }()
+      ..whenComplete(() => _loadingData = null);
+    return _loadingData!;
   }
 
   void _scheduleSave() {
@@ -187,26 +193,42 @@ class ReadingHistoryStore {
   // ---- Reading timeline (most-recent-first, de-duplicated per manga) ----
 
   List<HistoryEntry>? _timelineCache;
+  Future<List<HistoryEntry>>? _loadingTimeline;
+  Future<void>? _timelineWriteChain;
 
   Future<List<HistoryEntry>> _getTimeline() async {
     if (_timelineCache != null) return _timelineCache!;
-    final raw = await _storage.read(_timelineKey);
-    final items = raw?['items'];
-    if (items is List) {
-      _timelineCache = items
-          .whereType<Map>()
-          .map((e) => HistoryEntry.fromJson(Map<String, dynamic>.from(e)))
-          .toList();
-    } else {
-      _timelineCache = [];
-    }
-    return _timelineCache!;
+    _loadingTimeline ??= () async {
+      if (_timelineCache != null) return _timelineCache!;
+      final raw = await _storage.read(_timelineKey);
+      final items = raw?['items'];
+      if (items is List) {
+        _timelineCache = items
+            .whereType<Map>()
+            .map((e) => HistoryEntry.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      } else {
+        _timelineCache = [];
+      }
+      return _timelineCache!;
+    }()
+      ..whenComplete(() => _loadingTimeline = null);
+    return _loadingTimeline!;
   }
 
-  Future<void> _saveTimeline() async {
-    await _storage.write(_timelineKey, {
-      'items': (_timelineCache ?? []).map((e) => e.toJson()).toList(),
+  Future<void> _saveTimeline() {
+    final snapshot = (_timelineCache ?? []).map((e) => e.toJson()).toList();
+    final prev = _timelineWriteChain ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev.catchError((Object _) {}).then(
+          (_) => _storage.write(_timelineKey, {'items': snapshot}),
+        );
+    _timelineWriteChain = next.whenComplete(() {
+      if (identical(_timelineWriteChain, next)) {
+        _timelineWriteChain = null;
+      }
     });
+    return next;
   }
 
   /// Append an entry to the reading timeline. If the same manga already exists,

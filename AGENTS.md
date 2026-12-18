@@ -24,8 +24,7 @@
 - CORS proxy tests: `node --test tools/cors_proxy.test.js`. Proxy deps live in `tools/package.json` (`npm install` inside `tools/`), separate from the Flutter project.
 
 ## Test And Verification Quirks
-- Manual live-network verification scripts live under `tools/manual_checks/` (e.g. `tools/manual_checks/verify_jmc_api.dart`, `tools/manual_checks/verify_pica_images.dart`, `tools/manual_checks/verify_ehentai_chapter.dart`, and `tools/manual_checks/check_jmc_chapters.dart`) and are meant to be run explicitly with `dart run tools/manual_checks/...`.
-- `test/widget_test.dart` currently fails as written because `ComicReaderApp` expects `GetIt` registrations from `configureDependencies()` before the widget is pumped.
+- Manual live-network verification scripts live under `tools/manual_checks/` (e.g. `tools/manual_checks/verify_jmc_api.dart`, `tools/manual_checks/verify_pica_images.dart`, `tools/manual_checks/verify_ehentai_chapter.dart`, and `tools/manual_checks/check_jmc_chapters.dart`) and are meant to be run explicitly with `dart run tools/manual_checks/...`. All files under `test/` are offline unit/widget tests runnable via `flutter test`.
 - `tools/manual_checks/verify_pica_images.dart` expects an upstream proxy, and its file header documents the intended form: `HTTPS_PROXY="http://127.0.0.1:2222" dart run tools/manual_checks/verify_pica_images.dart`.
 
 ## Architecture

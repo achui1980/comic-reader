@@ -67,6 +67,7 @@ void main() {
         store.saveProgress('source', 'book', 'chapter', 7),
         store.markChapterRead('source', 'book', 'chapter'),
       ]);
+      await store.flush();
 
       final history = jsonDecode((await backend.readString('reading_history'))!)
           as Map<String, dynamic>;
