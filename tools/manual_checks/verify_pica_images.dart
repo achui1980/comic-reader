@@ -1,5 +1,6 @@
+// ignore_for_file: avoid_print
 // Quick verification script for PICA image URLs
-// Run: HTTPS_PROXY="http://127.0.0.1:2222" dart run test/verify_pica_images.dart
+// Run: HTTPS_PROXY="http://127.0.0.1:2222" dart run tools/manual_checks/verify_pica_images.dart
 
 import 'dart:convert';
 import 'dart:io';

@@ -1,7 +1,8 @@
+// ignore_for_file: avoid_print
 // Live-network verification for the 漫蛙漫画 (manwaye.cc) source.
 //
 // This is a MANUAL script, not a unit test — it hits the real site. Run it with:
-//   dart run test/verify_manwaye.dart
+//   dart run tools/manual_checks/verify_manwaye.dart
 //
 // It drives the real `Manwaye` class end to end: every request is built by the
 // source's own prepare*() method and every response is fed to its parse*()

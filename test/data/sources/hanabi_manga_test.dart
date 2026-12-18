@@ -86,6 +86,60 @@ void main() {
       expect(chapters.last['title'], '第69话');
       expect(chapters.last['idx'], 73);
     });
+
+    test(
+      'handles brackets [, ], escaped quotes, and backslashes inside RSC chapter titles',
+      () {
+        final chaptersPayload = jsonEncode([
+          {
+            'id': 1,
+            'idx': 1,
+            'title': '[番外] 喵喵日常',
+            'category': 'special',
+          },
+          {
+            'id': 2,
+            'idx': 2,
+            'title': '第10话 [完结篇',
+            'category': 'normal',
+          },
+          {
+            'id': 3,
+            'idx': 3,
+            'title': '后记 ] 致谢]]',
+            'category': 'normal',
+          },
+          {
+            'id': 4,
+            'idx': 4,
+            'title': r'特别篇 "秘密" 与 C:\path\[test]\"end\"',
+            'category': 'vip',
+          },
+        ]);
+        // Simulate Next.js RSC flight string literal:jsonEncode wraps & escapes once more.
+        final rscChunk = jsonEncode('0:{"chapters":$chaptersPayload,"other":1}');
+        final html = '<script>self.__next_f.push([1,$rscChunk])</script>';
+
+        final chapters = extractHanabiChapters(html);
+        expect(chapters.length, 4);
+        expect(chapters[0]['title'], '[番外] 喵喵日常');
+        expect(chapters[1]['title'], '第10话 [完结篇');
+        expect(chapters[2]['title'], '后记 ] 致谢]]');
+        expect(chapters[3]['title'], r'特别篇 "秘密" 与 C:\path\[test]\"end\"');
+      },
+    );
+
+    test('also parses unescaped JSON chapters array with unbalanced brackets in strings', () {
+      const html = '''
+        <script id="__DATA__">
+          {"chapters":[{"id":10,"idx":1,"title":"序章 [上"},{"id":11,"idx":2,"title":"终章 ] 下"}]}
+        </script>
+      ''';
+      final chapters = extractHanabiChapters(html);
+      expect(chapters.length, 2);
+      expect(chapters[0]['title'], '序章 [上');
+      expect(chapters[1]['title'], '终章 ] 下');
+    });
   });
 
   group('HanabiManga.parseMangaInfo', () {
@@ -108,9 +162,79 @@ void main() {
       expect(detail.chapters.length, 73);
       expect(detail.chapters.first.id, 'chapter-1');
       expect(detail.chapters.first.title, '第01话');
+      expect(detail.chapters.first.isLocked, isFalse);
+      expect(detail.chapters.first.updateTime, '2026-06-04');
       expect(detail.chapters[29].id, 'chapter-30');
       expect(detail.chapters[29].title, '第29话');
       expect(detail.chapters.last.id, 'chapter-73');
+    });
+
+    test('maps paid/VIP chapter categories & lock fields to isLocked and formats updateTime', () {
+      final chaptersJson = jsonEncode([
+        {
+          'id': 101,
+          'idx': 1,
+          'title': '第01话 免费试读',
+          'category': 'free',
+          'updated_at': '2026-05-01T12:30:00.000Z',
+        },
+        {
+          'id': 102,
+          'idx': 2,
+          'title': '第02话 [番外]',
+          'category': 'special',
+          'updated_at': '2026-05-02T08:00:00+00:00',
+        },
+        {
+          'id': 103,
+          'idx': 3,
+          'title': '第03话 VIP先行',
+          'category': 'vip',
+          'updated_at': '2026-05-09T00:00:00Z',
+        },
+        {
+          'id': 104,
+          'idx': 4,
+          'title': '第04话 付费解锁',
+          'category': 'normal',
+          'lock_status': 'paid',
+          'updated_at': '',
+        },
+        {
+          'id': 105,
+          'idx': 5,
+          'title': '第05话 显式锁定',
+          'category': 'normal',
+          'is_locked': true,
+        },
+      ]);
+      final rsc = jsonEncode('1:{"chapters":$chaptersJson}');
+      final html = '''
+        <script type="application/ld+json">
+          {"@type":"Book","name":"测试漫画","author":[{"name":"作者A"}]}
+        </script>
+        <script>self.__next_f.push([1,$rsc])</script>
+      ''';
+
+      final source = HanabiManga();
+      final detail = source.parseMangaInfo(html, '9999');
+      expect(detail.chapters.length, 5);
+
+      expect(detail.chapters[0].isLocked, isFalse);
+      expect(detail.chapters[0].updateTime, '2026-05-01');
+
+      expect(detail.chapters[1].title, '第02话 [番外]');
+      expect(detail.chapters[1].isLocked, isFalse);
+      expect(detail.chapters[1].updateTime, '2026-05-02');
+
+      expect(detail.chapters[2].isLocked, isTrue);
+      expect(detail.chapters[2].updateTime, '2026-05-09');
+
+      expect(detail.chapters[3].isLocked, isTrue);
+      expect(detail.chapters[3].updateTime, isNull);
+
+      expect(detail.chapters[4].isLocked, isTrue);
+      expect(detail.chapters[4].updateTime, isNull);
     });
   });
 
@@ -307,6 +431,30 @@ void main() {
       expect(results.first.title, '尼古喵喵');
       expect(results.first.altTitles, ['雅尼猫']);
       expect(results.first.chapterCount, 73);
+    });
+
+    test('parseSearch preserves full 24-item page when total_count has more pages and stops past total_count', () {
+      final source = HanabiManga();
+      final fullPage = List.generate(
+        24,
+        (i) => {
+          'id': 1000 + i,
+          'title': '漫画$i',
+          'cover_url': 'https://img2.cycimg.me/c/$i.jpg',
+          'chapters_count': 10,
+          'total_count': 48,
+        },
+      );
+
+      source.prepareSearchFetch('漫画', 1, const {});
+      expect(source.parseSearch(fullPage).length, 24);
+
+      source.prepareSearchFetch('漫画', 2, const {});
+      expect(source.parseSearch(fullPage).length, 24);
+
+      // Page 3 starts at offset 48 >= total_count (48), so out-of-range page stops cleanly.
+      source.prepareSearchFetch('漫画', 3, const {});
+      expect(source.parseSearch(fullPage), isEmpty);
     });
   });
 

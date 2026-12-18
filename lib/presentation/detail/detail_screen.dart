@@ -507,6 +507,13 @@ class _ChapterTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final mutedTextColor = colorScheme.onSurface.withValues(alpha: 0.5);
+    final updateTime = chapter.updateTime;
+    final hasUpdateTime = updateTime != null && updateTime.isNotEmpty;
+    final lockColor = Theme.of(context).brightness == Brightness.dark
+        ? Colors.amber.shade300
+        : Colors.amber.shade800;
+
     return Material(
       color: isRead
           ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.5)
@@ -520,17 +527,76 @@ class _ChapterTile extends StatelessWidget {
           children: [
             Center(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Text(
-                  chapter.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: isRead
-                        ? colorScheme.onSurface.withValues(alpha: 0.5)
-                        : null,
-                  ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            chapter.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.2,
+                              color: isRead ? mutedTextColor : null,
+                            ),
+                          ),
+                        ),
+                        if (chapter.isLocked) ...[
+                          const SizedBox(width: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 3,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: lockColor.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.lock_rounded,
+                                  size: 10,
+                                  color: lockColor,
+                                ),
+                                const SizedBox(width: 1),
+                                Text(
+                                  'VIP',
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    height: 1.0,
+                                    fontWeight: FontWeight.w600,
+                                    color: lockColor,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (hasUpdateTime) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        updateTime,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 9,
+                          height: 1.1,
+                          color: isRead
+                              ? colorScheme.onSurface.withValues(alpha: 0.4)
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ),

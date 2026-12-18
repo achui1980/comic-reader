@@ -1,5 +1,6 @@
+// ignore_for_file: avoid_print, dangling_library_doc_comments
 /// Manual verification script for Wu55Comic source.
-/// Run with: dart run test/verify_wu55comic.dart
+/// Run with: dart run tools/manual_checks/verify_wu55comic.dart
 ///
 /// This script tests the wu55comic source against the live website
 /// to verify HTML parsing and image decryption work correctly.

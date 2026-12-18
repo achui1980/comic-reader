@@ -1,3 +1,4 @@
+// ignore_for_file: avoid_print
 import 'package:comic_reader/data/sources/wu55comic_decoder.dart';
 
 void main() {

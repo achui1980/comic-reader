@@ -1,5 +1,6 @@
+// ignore_for_file: avoid_print
 // Quick verification script for JMComic APP API
-// Run: dart run test/verify_jmc_api.dart
+// Run: dart run tools/manual_checks/verify_jmc_api.dart
 
 import 'dart:convert';
 import 'dart:io';

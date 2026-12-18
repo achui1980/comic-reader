@@ -137,6 +137,7 @@ flutter:
 
   assets:
     - assets/fonts/
+    - assets/wasm/hanabi_reader.wasm
 
   fonts:
     - family: NotoSansSC
