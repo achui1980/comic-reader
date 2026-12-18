@@ -72,10 +72,17 @@ class _SingleDomainSource extends _DummyDomainSource {
   List<String> get fallbackBaseUrls => const [];
 }
 
+class _BlankHrefSource extends _DummyDomainSource {
+  @override
+  String? get href => '  ///  ';
+}
+
 void main() {
   group('MangaSource domain management & PluginInfo metadata', () {
     test('默认按 defaultBaseUrl -> fallbackBaseUrls 顺序轮换、去除末尾斜杠并支持重置', () {
       final src = _DummyDomainSource();
+      expect(src.defaultBaseUrl, 'https://main.example.com');
+      expect(_BlankHrefSource().defaultBaseUrl, isNull);
       expect(src.effectiveBaseUrl, 'https://main.example.com');
       expect(src.maxDomainRetries, 2);
 
@@ -125,6 +132,40 @@ void main() {
       expect(src.customBaseUrl, isNull);
       expect(src.effectiveBaseUrl, 'https://main.example.com');
       expect(src.maxDomainRetries, 2);
+    });
+
+    test('非法 customBaseUrl 被拒绝并安全回退至默认主域名', () {
+      final src = _DummyDomainSource();
+
+      for (final invalid in const [
+        'not-a-url',
+        'ftp://bad.host',
+        'www.manwacs.cc',
+        'http://',
+      ]) {
+        src.customBaseUrl = 'https://valid.mirror.org';
+        expect(src.customBaseUrl, 'https://valid.mirror.org');
+
+        src.customBaseUrl = invalid;
+        expect(src.customBaseUrl, isNull, reason: 'invalid=$invalid');
+        expect(
+          src.effectiveBaseUrl,
+          'https://main.example.com',
+          reason: 'invalid=$invalid',
+        );
+      }
+
+      // 通过 SourceRegistry.applyNetworkConfigs 注入脏配置同样被拒绝
+      final registry = SourceRegistry();
+      final manwaye = Manwaye();
+      registry.register(manwaye);
+      registry.applyNetworkConfigs({
+        'manwaye': SourceNetworkConfig.fromJson(const {
+          'customBaseUrl': 'www.manwacs.cc',
+        }),
+      });
+      expect(manwaye.customBaseUrl, isNull);
+      expect(manwaye.effectiveBaseUrl, 'https://www.manwacs.cc');
     });
 
     test('associatedHosts 聚合主站、CF 域名、备用站、自定义域名及 extraProxyHosts（全小写）', () {

@@ -206,8 +206,14 @@ abstract class MangaSource {
 
   // --- Domain Fallback & Per-Source Proxy Host Metadata ---
 
-  /// 默认主域名（默认取 [href]）。API 域名与网页 [href] 不同的源（如 JmComic、PicaComic）可覆写。
-  String? get defaultBaseUrl => href;
+  /// 默认主域名（默认取规范化后的 [href]，不含末尾 `/`）。
+  /// API 域名与网页 [href] 不同的源（如 JmComic、PicaComic）可覆写。
+  String? get defaultBaseUrl {
+    final raw = href;
+    if (raw == null) return null;
+    final normalized = SourceNetworkConfig.normalizeBaseUrl(raw);
+    return normalized.isEmpty ? null : normalized;
+  }
 
   /// 内置备用主域名列表（不含末尾 `/`），当主域名不可达时按顺序轮换。
   List<String> get fallbackBaseUrls => const [];
@@ -223,7 +229,8 @@ abstract class MangaSource {
   set customBaseUrl(String? value) {
     final normalized =
         value == null ? '' : SourceNetworkConfig.normalizeBaseUrl(value);
-    final next = normalized.isEmpty ? null : normalized;
+    final next =
+        SourceNetworkConfig.isValidBaseUrl(normalized) ? normalized : null;
     if (_customBaseUrl != next) {
       _customBaseUrl = next;
       _domainIndex = 0;
