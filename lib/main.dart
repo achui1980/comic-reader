@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -11,6 +12,7 @@ import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/data/local/chapter_cache_service.dart';
 import 'package:comic_reader/data/local/download_manager.dart';
 import 'package:comic_reader/data/local/library_update_service.dart';
+import 'package:comic_reader/data/local/update_store.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/presentation/common/login_dialog.dart';
 import 'package:comic_reader/app/router/app_router.dart';
@@ -154,11 +156,10 @@ void main() async {
     );
   }
 
-  // Fire-and-forget: check the whole library for new chapters on startup.
-  // Runs in the background without blocking app launch.
-  GetIt.instance<LibraryUpdateService>().runUpdate();
-
   runApp(const ComicReaderApp());
+
+  // 冷启动延迟 3 秒后执行书架自动巡检，且 30 分钟冷却期内跳过，避免抢占首屏网络与 WebView 通道。
+  unawaited(scheduleStartupLibraryUpdate());
 
   // Fire-and-forget: silently check for a newer app release on GitHub.
   // Only shows a dialog if an update is actually found; all errors are
@@ -174,4 +175,25 @@ void main() async {
       debugPrint('[update] 启动时检查更新失败: $e');
     }
   });
+}
+
+/// 冷启动自动更新巡检调度：延迟 [delay] 后检查上次巡检时间，不足 [cooldown] 则跳过。
+Future<void> scheduleStartupLibraryUpdate({
+  Duration delay = const Duration(seconds: 3),
+  Duration cooldown = const Duration(minutes: 30),
+  DateTime Function()? now,
+}) async {
+  try {
+    await Future<void>.delayed(delay);
+    final updateStore = GetIt.instance<UpdateStore>();
+    final lastAutoUpdateAt = await updateStore.getLastAutoUpdateAt();
+    final currentTime = (now ?? DateTime.now)();
+    if (lastAutoUpdateAt != null &&
+        currentTime.difference(lastAutoUpdateAt) < cooldown) {
+      return;
+    }
+    await GetIt.instance<LibraryUpdateService>().runUpdate(isAuto: true);
+  } catch (e) {
+    debugPrint('[library-update] 启动自动巡检失败: $e');
+  }
 }

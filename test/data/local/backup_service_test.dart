@@ -221,5 +221,102 @@ void main() {
       final result = await service.importData('not valid json{{{');
       expect(result, isFalse);
     });
+
+    test('cleans up orphan categoryIds in favorites after restore', () async {
+      final db = <String, Map<String, dynamic>>{};
+      when(() => storage.write(any(), any())).thenAnswer((inv) async {
+        final key = inv.positionalArguments[0] as String;
+        final val = inv.positionalArguments[1] as Map<String, dynamic>;
+        db[key] = val;
+      });
+      when(() => storage.read(any())).thenAnswer((inv) async {
+        final key = inv.positionalArguments[0] as String;
+        return db[key];
+      });
+
+      final backup = jsonEncode({
+        'app': 'comic-reader',
+        'version': 1,
+        'categories': {
+          'items': [
+            {'id': 'cat_valid_1', 'name': '追更', 'order': 0},
+            {'id': 'cat_valid_2', 'name': '完结', 'order': 1},
+          ],
+        },
+        'favorites': {
+          'items': [
+            {
+              'id': 'm1',
+              'sourceId': 's1',
+              'title': '混合孤儿分类漫画',
+              'coverUrl': 'u1',
+              'categoryIds': ['cat_valid_1', 'cat_orphan_99'],
+            },
+            {
+              'id': 'm2',
+              'sourceId': 's1',
+              'title': '全是孤儿分类漫画',
+              'coverUrl': 'u2',
+              'categoryIds': ['cat_deleted'],
+            },
+            {
+              'id': 'm3',
+              'sourceId': 's1',
+              'title': '正常分类漫画',
+              'coverUrl': 'u3',
+              'categoryIds': ['cat_valid_2'],
+            },
+          ],
+        },
+      });
+
+      final result = await service.importData(backup);
+      expect(result, isTrue);
+
+      final savedItems = (db['favorites']!['items'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(savedItems[0]['categoryIds'], ['cat_valid_1']);
+      expect(savedItems[1].containsKey('categoryIds'), isFalse);
+      expect(savedItems[2]['categoryIds'], ['cat_valid_2']);
+    });
+
+    test('does not rewrite favorites when all categoryIds are valid', () async {
+      final db = <String, Map<String, dynamic>>{};
+      when(() => storage.write(any(), any())).thenAnswer((inv) async {
+        final key = inv.positionalArguments[0] as String;
+        final val = inv.positionalArguments[1] as Map<String, dynamic>;
+        db[key] = val;
+      });
+      when(() => storage.read(any())).thenAnswer((inv) async {
+        final key = inv.positionalArguments[0] as String;
+        return db[key];
+      });
+
+      final backup = jsonEncode({
+        'app': 'comic-reader',
+        'version': 1,
+        'categories': {
+          'items': [
+            {'id': 'cat_1', 'name': '追更', 'order': 0},
+          ],
+        },
+        'favorites': {
+          'items': [
+            {
+              'id': 'm1',
+              'sourceId': 's1',
+              'title': '正常漫画',
+              'coverUrl': 'u1',
+              'categoryIds': ['cat_1'],
+            },
+          ],
+        },
+      });
+
+      final result = await service.importData(backup);
+      expect(result, isTrue);
+      // 仅首次恢复写盘 1 次，无孤儿时不重复写盘
+      verify(() => storage.write('favorites', any())).called(1);
+    });
   });
 }

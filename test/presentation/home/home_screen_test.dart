@@ -81,8 +81,11 @@ void main() {
       () => favoritesStore.getCategoryMap(),
     ).thenAnswer((_) async => <String, List<String>>{});
     when(() => favoritesStore.notifier).thenReturn(ValueNotifier<int>(0));
+    when(() => favoritesStore.getShelfPrefs()).thenAnswer((_) async => null);
+    when(() => favoritesStore.saveShelfPrefs(any())).thenAnswer((_) async {});
     when(() => updateStore.getAllUpdated()).thenAnswer((_) async => <String>{});
     when(() => categoryStore.getAll()).thenAnswer((_) async => <Category>[]);
+    when(() => historyStore.getHistory()).thenAnswer((_) async => []);
     when(() => downloadManager.activeCount).thenReturn(0);
   });
 
@@ -190,5 +193,125 @@ void main() {
     expect(find.text('已选 0 项'), findsOneWidget);
     final button = tester.widget<IconButton>(downloadSelectedButton());
     expect(button.onPressed, isNull);
+  });
+
+  testWidgets('封面角标：已知未读数显示数字与99+胶囊角标，未知总章数且有更新时降级显示 NEW', (
+    tester,
+  ) async {
+    const mTwelve = MangaSummary(
+      id: 'm12',
+      sourceId: 's1',
+      title: 'Manga 12',
+      coverUrl: '',
+      chapterCount: 15,
+    );
+    const mOver99 = MangaSummary(
+      id: 'm100',
+      sourceId: 's1',
+      title: 'Manga 100',
+      coverUrl: '',
+      chapterCount: 120,
+    );
+    const mLegacyUpdated = MangaSummary(
+      id: 'mLeg',
+      sourceId: 's1',
+      title: 'Manga Legacy',
+      coverUrl: '',
+    );
+
+    when(() => favoritesStore.getAll())
+        .thenAnswer((_) async => [mTwelve, mOver99, mLegacyUpdated]);
+    when(() => updateStore.getAllUpdated())
+        .thenAnswer((_) async => {'s1_mLeg'});
+    when(() => historyStore.getReadChapters('s1', 'm12'))
+        .thenAnswer((_) async => {'c1', 'c2', 'c3'});
+    when(() => historyStore.getReadChapters('s1', 'm100'))
+        .thenAnswer((_) async => {'c1', 'c2'});
+
+    await pumpHome(tester);
+
+    expect(find.text('12'), findsOneWidget);
+    expect(find.text('99+'), findsOneWidget);
+    expect(find.text('NEW'), findsOneWidget);
+  });
+
+  testWidgets('排序与筛选面板交互：开启筛选无结果时展示空筛选提示与清除筛选按钮，且支持一键重置', (
+    tester,
+  ) async {
+    const mZebra = MangaSummary(
+      id: 'mZ',
+      sourceId: 's1',
+      title: 'Zebra Manga',
+      coverUrl: '',
+      chapterCount: 3,
+    );
+    const mApple = MangaSummary(
+      id: 'mA',
+      sourceId: 's1',
+      title: 'Apple Manga',
+      coverUrl: '',
+      chapterCount: 3,
+    );
+
+    when(() => favoritesStore.getAll())
+        .thenAnswer((_) async => [mZebra, mApple]);
+    when(() => historyStore.getReadChapters(any(), any()))
+        .thenAnswer((_) async => {'c1', 'c2', 'c3'});
+
+    await pumpHome(tester);
+
+    final sortFilterBtn = find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == '排序与筛选',
+    );
+    expect(sortFilterBtn, findsOneWidget);
+
+    // 打开排序与筛选面板
+    await tester.tap(sortFilterBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('排序与筛选'), findsOneWidget);
+    expect(find.text('仅看未读'), findsOneWidget);
+    expect(find.text('仅看有新更新'), findsOneWidget);
+    expect(find.text('书名 A-Z'), findsOneWidget);
+
+    // 切换排序为 书名 A-Z 并勾选 仅看有新更新（此时 updateStore 为空 -> 筛选结果为空）
+    await tester.tap(find.text('书名 A-Z'));
+    await tester.pump();
+    await tester.tap(find.text('仅看有新更新'));
+    await tester.pump();
+
+    // 关闭 BottomSheet 查看书架主体
+    Navigator.of(tester.element(find.text('排序与筛选'))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('当前筛选条件下暂无漫画'), findsOneWidget);
+    expect(find.text('清除筛选'), findsOneWidget);
+
+    // 点击「清除筛选」，恢复展示且保持 书名 A-Z 排序（Apple 在 Zebra 之前）
+    await tester.tap(find.text('清除筛选'));
+    await tester.pump();
+
+    expect(find.text('Apple Manga'), findsOneWidget);
+    expect(find.text('Zebra Manga'), findsOneWidget);
+    final applePos = tester.getTopLeft(find.text('Apple Manga'));
+    final zebraPos = tester.getTopLeft(find.text('Zebra Manga'));
+    expect(applePos.dx <= zebraPos.dx, isTrue);
+
+    // 再次打开面板点击「一键重置」
+    await tester.tap(sortFilterBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('一键重置'));
+    await tester.pump();
+    Navigator.of(tester.element(find.text('排序与筛选'))).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // 恢复默认添加顺序（Zebra 在 Apple 之前）
+    final zebraPosAfter = tester.getTopLeft(find.text('Zebra Manga'));
+    final applePosAfter = tester.getTopLeft(find.text('Apple Manga'));
+    expect(zebraPosAfter.dx < applePosAfter.dx, isTrue);
   });
 }

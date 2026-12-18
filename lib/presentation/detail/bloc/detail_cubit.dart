@@ -60,12 +60,14 @@ class DetailCubit extends Cubit<DetailState> {
     try {
       // Some sources embed chapters directly in manga info (e.g., ManhuaGui)
       if (state.manga != null && state.manga!.chapters.isNotEmpty) {
+        final embeddedChapters = state.manga!.chapters;
         emit(state.copyWith(
-          chapters: state.manga!.chapters,
+          chapters: embeddedChapters,
           chaptersLoading: false,
           canLoadMoreChapters: false,
           chapterPage: 1,
         ));
+        await _syncFavoriteChapterMetadata(embeddedChapters.length);
         return;
       }
 
@@ -118,6 +120,9 @@ class DetailCubit extends Cubit<DetailState> {
         canLoadMoreChapters: false,
         chapterPage: page,
       ));
+      if (!canLoadMore && allChapters.isNotEmpty) {
+        await _syncFavoriteChapterMetadata(allChapters.length);
+      }
     } catch (e) {
       if (firstPageSucceeded) {
         // A later page failed mid-pagination. The state already has the
@@ -176,18 +181,43 @@ class DetailCubit extends Cubit<DetailState> {
     emit(state.copyWith(isFavorite: willBeFavorite));
 
     if (willBeFavorite) {
-      await _favoritesStore.add(MangaSummary(
-        id: manga.id,
-        sourceId: manga.sourceId,
-        title: manga.title,
-        coverUrl: manga.coverUrl,
-        author: manga.author,
-        latestChapter: manga.latestChapter,
-        updateTime: manga.updateTime,
-        headers: manga.headers,
-      ));
+      final resolvedChapterCount = state.chapters.isNotEmpty
+          ? state.chapters.length
+          : (manga.chapters.isNotEmpty ? manga.chapters.length : null);
+      await _favoritesStore.add(
+        MangaSummary(
+          id: manga.id,
+          sourceId: manga.sourceId,
+          title: manga.title,
+          coverUrl: manga.coverUrl,
+          author: manga.author,
+          altTitles: manga.altTitles,
+          latestChapter: manga.latestChapter,
+          updateTime: manga.updateTime,
+          headers: manga.headers,
+          chapterCount: resolvedChapterCount,
+          description: manga.description,
+        ),
+        isCompleted: manga.status == MangaStatus.completed,
+      );
     } else {
       await _favoritesStore.remove(sourceId, mangaId);
     }
+  }
+
+  /// 当详情页已拿到完整章节列表且漫画处于收藏状态时，回写章节总数与完结标记。
+  Future<void> _syncFavoriteChapterMetadata(int chapterCount) async {
+    if (!state.isFavorite || chapterCount <= 0) return;
+    final status = state.manga?.status;
+    final bool? isCompleted = status == MangaStatus.completed
+        ? true
+        : (status == MangaStatus.ongoing ? false : null);
+    await _favoritesStore.updateLatestChapter(
+      sourceId,
+      mangaId,
+      null,
+      chapterCount: chapterCount,
+      isCompleted: isCompleted,
+    );
   }
 }

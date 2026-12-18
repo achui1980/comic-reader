@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:collection/collection.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:comic_reader/data/local/favorites_store.dart';
@@ -18,6 +20,7 @@ class HomeCubit extends Cubit<HomeState> {
   final MangaRepository _repository;
   final ReadingHistoryStore _historyStore;
   final DownloadManager _downloadManager;
+  bool _prefsLoaded = false;
 
   HomeCubit({
     required FavoritesStore favoritesStore,
@@ -42,6 +45,33 @@ class HomeCubit extends Cubit<HomeState> {
     final updatedKeys = await _updateStore.getAllUpdated();
     final categories = await _categoryStore.getAll();
     final categoryMap = await _favoritesStore.getCategoryMap();
+    final historyEntries = await _historyStore.getHistory();
+
+    var sortMode = state.sortMode;
+    var filterUnreadOnly = state.filterUnreadOnly;
+    var filterUpdatedOnly = state.filterUpdatedOnly;
+    if (!_prefsLoaded) {
+      _prefsLoaded = true;
+      final prefs = await _favoritesStore.getShelfPrefs();
+      if (prefs != null) {
+        sortMode = ShelfSortMode.fromName(prefs['sortMode'] as String?);
+        filterUnreadOnly = prefs['filterUnreadOnly'] == true;
+        filterUpdatedOnly = prefs['filterUpdatedOnly'] == true;
+      }
+    }
+
+    final lastReadTimes = <String, DateTime>{};
+    for (final entry in historyEntries) {
+      final parsed = DateTime.tryParse(entry.timestamp);
+      if (parsed == null) continue;
+      final existing = lastReadTimes[entry.mangaKey];
+      if (existing == null || parsed.isAfter(existing)) {
+        lastReadTimes[entry.mangaKey] = parsed;
+      }
+    }
+
+    final unreadCounts = await _computeUnreadCounts(favorites);
+
     // Drop a selected category id that no longer exists (e.g. deleted).
     var selectedId = state.selectedCategoryId;
     if (selectedId != null &&
@@ -57,7 +87,83 @@ class HomeCubit extends Cubit<HomeState> {
       categories: categories,
       selectedCategoryId: selectedId ?? kAllCategoryId,
       categoryMap: categoryMap,
+      unreadCounts: unreadCounts,
+      lastReadTimes: lastReadTimes,
+      sortMode: sortMode,
+      filterUnreadOnly: filterUnreadOnly,
+      filterUpdatedOnly: filterUpdatedOnly,
     ));
+  }
+
+  Future<Map<String, int>> _computeUnreadCounts(
+    List<MangaSummary> favorites,
+  ) async {
+    final counts = <String, int>{};
+    for (final manga in favorites) {
+      final total = manga.chapterCount;
+      if (total != null && total > 0) {
+        final readChapters =
+            await _historyStore.getReadChapters(manga.sourceId, manga.id);
+        counts['${manga.sourceId}_${manga.id}'] =
+            math.max(0, total - readChapters.length);
+      }
+    }
+    return counts;
+  }
+
+  // ─── Sort & Filters ───────────────────────────────────────────────────
+
+  Future<void> _persistShelfPrefs(HomeState target) async {
+    await _favoritesStore.saveShelfPrefs({
+      'sortMode': target.sortMode.name,
+      'filterUnreadOnly': target.filterUnreadOnly,
+      'filterUpdatedOnly': target.filterUpdatedOnly,
+    });
+  }
+
+  Future<void> setSortMode(ShelfSortMode mode) async {
+    final next = state.copyWith(sortMode: mode);
+    emit(next);
+    await _persistShelfPrefs(next);
+  }
+
+  Future<void> setFilterUnreadOnly(bool value) async {
+    final next = state.copyWith(filterUnreadOnly: value);
+    emit(next);
+    await _persistShelfPrefs(next);
+  }
+
+  Future<void> setFilterUpdatedOnly(bool value) async {
+    final next = state.copyWith(filterUpdatedOnly: value);
+    emit(next);
+    await _persistShelfPrefs(next);
+  }
+
+  void setSearchQuery(String query) {
+    emit(state.copyWith(searchQuery: query));
+  }
+
+  /// 清除快捷筛选与关键词过滤，保留当前排序模式。
+  Future<void> clearFilters() async {
+    final next = state.copyWith(
+      filterUnreadOnly: false,
+      filterUpdatedOnly: false,
+      searchQuery: '',
+    );
+    emit(next);
+    await _persistShelfPrefs(next);
+  }
+
+  /// 一键重置排序方式与全部筛选条件。
+  Future<void> resetSortAndFilters() async {
+    final next = state.copyWith(
+      sortMode: ShelfSortMode.addedOrder,
+      filterUnreadOnly: false,
+      filterUpdatedOnly: false,
+      searchQuery: '',
+    );
+    emit(next);
+    await _persistShelfPrefs(next);
   }
 
   // ─── Categories ───────────────────────────────────────────────────────
@@ -109,11 +215,6 @@ class HomeCubit extends Cubit<HomeState> {
   /// Delegates to the shared [LibraryUpdateService] singleton (same one used
   /// by the auto-scan on app start and the Updates tab's pull-to-refresh) so
   /// there is a single source of truth for "latest chapter" comparisons.
-  /// Previously this method had its own duplicate scan logic that wrote the
-  /// favorite's cached `latestChapter` *before* the real service ran, which
-  /// made the real service think nothing had changed and silently swallowed
-  /// the new-chapter record (see bug: chapter 104->105 not showing up in the
-  /// Updates tab after using this button).
   Future<void> batchUpdate() async {
     if (state.favorites.isEmpty) return;
     if (_libraryUpdateService.isRunning) return;
@@ -139,10 +240,14 @@ class HomeCubit extends Cubit<HomeState> {
       _libraryUpdateService.removeListener(onProgress);
     }
 
+    final favorites = await _favoritesStore.getAll();
     final updatedKeys = await _updateStore.getAllUpdated();
+    final unreadCounts = await _computeUnreadCounts(favorites);
     emit(state.copyWith(
       status: HomeStatus.loaded,
+      favorites: favorites,
       updatedKeys: updatedKeys,
+      unreadCounts: unreadCounts,
     ));
   }
 
@@ -203,26 +308,6 @@ class HomeCubit extends Cubit<HomeState> {
   // ─── Downloads ────────────────────────────────────────────────────────
 
   /// Download every chapter of [manga] that has not been read yet.
-  ///
-  /// Mirrors `DetailCubit.loadChapters`'s strategy: some sources embed the
-  /// full chapter list directly in the manga detail response (their
-  /// `prepareChapterListFetch` unconditionally returns null, e.g. bazuo),
-  /// in which case [MangaRepository.getChapterList] always yields an empty
-  /// result. So [MangaRepository.getMangaInfo] is fetched first — if its
-  /// `MangaDetail.chapters` is non-empty, that embedded list is used
-  /// directly. Only when it's empty do we fall back to paginating through
-  /// [MangaRepository.getChapterList] — paging through every page the
-  /// source reports via [ChapterListResult.canLoadMore] — before diffing
-  /// against the read set, so paginated sources (e.g. MangaDex) don't
-  /// silently lose chapters that only live on page 2+.
-  ///
-  /// Never throws: any failure fetching manga info/chapter list or read
-  /// history is caught and treated as "nothing to queue" for this manga, so
-  /// a single manga's failure doesn't take down a batch download (see
-  /// [downloadSelected]).
-  ///
-  /// Returns the number of chapters actually queued for download (0 if none
-  /// were unread, or if an error occurred).
   Future<int> downloadUnread(MangaSummary manga) async {
     try {
       final info = await _repository.getMangaInfo(manga.sourceId, manga.id);
@@ -265,14 +350,6 @@ class HomeCubit extends Cubit<HomeState> {
   }
 
   /// Download unread chapters for every currently selected manga.
-  ///
-  /// [downloadUnread] never throws, so one manga's failure never aborts the
-  /// rest of the batch.
-  ///
-  /// Returns the total number of chapters queued across all selected manga
-  /// (0 if none were unread, or if all lookups/fetches failed), mirroring
-  /// [downloadUnread]'s honest-result contract so the UI caller can show an
-  /// accurate summary instead of a blind "done" message.
   Future<int> downloadSelected() async {
     var total = 0;
     for (final key in state.selectedKeys) {

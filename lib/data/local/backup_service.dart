@@ -116,10 +116,76 @@ class BackupService {
         }
       }
 
+      await _cleanupOrphanCategoryIds(data);
+
       return true;
     } catch (e) {
       debugPrint('[backup] 恢复备份失败: $e');
       return false;
     }
+  }
+
+  /// 清理恢复后 favorites 中引用了不存在分类的孤儿 categoryIds。
+  Future<void> _cleanupOrphanCategoryIds(
+    Map<String, dynamic> backupData,
+  ) async {
+    final favoritesData = await _readRestoredSection('favorites', backupData);
+    if (favoritesData == null) return;
+    final rawItems = favoritesData['items'];
+    if (rawItems is! List) return;
+
+    final categoriesData = await _readRestoredSection('categories', backupData);
+    final validCategoryIds = <String>{};
+    final rawCategories = categoriesData?['items'];
+    if (rawCategories is List) {
+      for (final entry in rawCategories) {
+        if (entry is Map && entry['id'] is String) {
+          validCategoryIds.add(entry['id'] as String);
+        }
+      }
+    }
+
+    var hasOrphans = false;
+    final cleanedItems = rawItems.map((entry) {
+      if (entry is! Map) return entry;
+      final item = Map<String, dynamic>.from(entry);
+      final rawCats = item['categoryIds'];
+      if (rawCats is List) {
+        final filtered = rawCats
+            .whereType<String>()
+            .where(validCategoryIds.contains)
+            .toList();
+        if (filtered.length != rawCats.length) {
+          hasOrphans = true;
+          if (filtered.isEmpty) {
+            item.remove('categoryIds');
+          } else {
+            item['categoryIds'] = filtered;
+          }
+        }
+      }
+      return item;
+    }).toList();
+
+    if (hasOrphans) {
+      await _storage.write('favorites', {
+        ...favoritesData,
+        'items': cleanedItems,
+      });
+    }
+  }
+
+  Future<Map<String, dynamic>?> _readRestoredSection(
+    String sectionName,
+    Map<String, dynamic> backupData,
+  ) async {
+    try {
+      final stored = await _storage.read(sectionName);
+      if (stored != null) return stored;
+    } catch (_) {
+      // 兼容仅 stub 了 write 而未 stub read 的单元测试替身
+    }
+    final fromBackup = backupData[sectionName];
+    return fromBackup is Map<String, dynamic> ? fromBackup : null;
   }
 }

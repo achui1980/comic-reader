@@ -123,6 +123,19 @@ class _HomeViewState extends State<_HomeView> {
                       onPressed: () => context.push(AppRoutes.history),
                     ),
                     IconButton(
+                      icon: Badge(
+                        isLabelVisible: state.hasNonDefaultSortOrFilter,
+                        child: Icon(
+                          Icons.tune,
+                          color: state.hasNonDefaultSortOrFilter
+                              ? Theme.of(context).colorScheme.primary
+                              : null,
+                        ),
+                      ),
+                      tooltip: '排序与筛选',
+                      onPressed: () => _showSortAndFilterSheet(context),
+                    ),
+                    IconButton(
                       icon: const Icon(Icons.label_outline),
                       tooltip: '分类管理',
                       onPressed: () => _showCategoryManager(context, state),
@@ -275,7 +288,9 @@ class _HomeViewState extends State<_HomeView> {
         _buildCategoryTabs(context, state),
         Expanded(
           child: filtered.isEmpty
-              ? _buildEmptyCategory(context)
+              ? (state.hasActiveShelfFilters
+                    ? _buildEmptyFiltered(context)
+                    : _buildEmptyCategory(context))
               : Responsive.constrainedContent(
                   context: context,
                   child: RefreshIndicator(
@@ -348,6 +363,34 @@ class _HomeViewState extends State<_HomeView> {
     );
   }
 
+  Widget _buildEmptyFiltered(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.filter_alt_off_outlined,
+            size: 64,
+            color: Colors.grey.shade400,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '当前筛选条件下暂无漫画',
+            style: Theme.of(
+              context,
+            ).textTheme.bodyMedium?.copyWith(color: Colors.grey),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.tonalIcon(
+            onPressed: () => context.read<HomeCubit>().clearFilters(),
+            icon: const Icon(Icons.filter_alt_off, size: 18),
+            label: const Text('清除筛选'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMangaCard(
     BuildContext context,
     MangaSummary manga,
@@ -402,29 +445,8 @@ class _HomeViewState extends State<_HomeView> {
                     fit: BoxFit.cover,
                   ),
                 ),
-                if (hasNewUpdate)
-                  Positioned(
-                    top: 4,
-                    right: 4,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.red,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Text(
-                        'NEW',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ),
+                if (_buildCornerBadge(context, manga, state) case final badge?)
+                  Positioned(top: 4, right: 4, child: badge),
                 if (state.isSelecting)
                   Positioned(
                     top: 4,
@@ -754,6 +776,196 @@ class _HomeViewState extends State<_HomeView> {
     if (confirmed == true) {
       cubit.setCategoriesForSelected(selected.toList());
     }
+  }
+
+  Widget? _buildCornerBadge(
+    BuildContext context,
+    MangaSummary manga,
+    HomeState state,
+  ) {
+    final unread = state.unreadCount(manga.sourceId, manga.id);
+    final hasNewUpdate = state.hasUpdate(manga.sourceId, manga.id);
+    final colorScheme = Theme.of(context).colorScheme;
+
+    if (unread != null && unread > 0) {
+      final label = unread > 99 ? '99+' : '$unread';
+      final bgColor = hasNewUpdate ? Colors.red : colorScheme.primary;
+      final fgColor = hasNewUpdate ? Colors.white : colorScheme.onPrimary;
+      return Container(
+        key: ValueKey('badge_${manga.sourceId}_${manga.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: fgColor,
+            fontSize: 10,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      );
+    }
+
+    if (hasNewUpdate) {
+      return Container(
+        key: ValueKey('badge_${manga.sourceId}_${manga.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.red,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: const Text(
+          'NEW',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 10,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+      );
+    }
+
+    return null;
+  }
+
+  Future<void> _showSortAndFilterSheet(BuildContext context) async {
+    final cubit = context.read<HomeCubit>();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => _ShelfSortFilterSheet(cubit: cubit),
+    );
+  }
+}
+
+class _ShelfSortFilterSheet extends StatefulWidget {
+  final HomeCubit cubit;
+
+  const _ShelfSortFilterSheet({required this.cubit});
+
+  @override
+  State<_ShelfSortFilterSheet> createState() => _ShelfSortFilterSheetState();
+}
+
+class _ShelfSortFilterSheetState extends State<_ShelfSortFilterSheet> {
+  late final TextEditingController _searchController;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchController = TextEditingController(
+      text: widget.cubit.state.searchQuery,
+    );
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<HomeCubit, HomeState>(
+      bloc: widget.cubit,
+      builder: (context, state) {
+        final theme = Theme.of(context);
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 12,
+            bottom: MediaQuery.viewInsetsOf(context).bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text('排序与筛选', style: theme.textTheme.titleMedium),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: state.hasNonDefaultSortOrFilter
+                          ? () {
+                              _searchController.clear();
+                              widget.cubit.resetSortAndFilters();
+                            }
+                          : null,
+                      child: const Text('一键重置'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: '搜索书架漫画...',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    suffixIcon: state.searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: () {
+                              _searchController.clear();
+                              widget.cubit.setSearchQuery('');
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: widget.cubit.setSearchQuery,
+                ),
+                const SizedBox(height: 16),
+                Text('快捷筛选', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilterChip(
+                      label: const Text('仅看未读'),
+                      selected: state.filterUnreadOnly,
+                      onSelected: widget.cubit.setFilterUnreadOnly,
+                    ),
+                    FilterChip(
+                      label: const Text('仅看有新更新'),
+                      selected: state.filterUpdatedOnly,
+                      onSelected: widget.cubit.setFilterUpdatedOnly,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text('排序方式', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 4),
+                ...ShelfSortMode.values.map((mode) {
+                  final selected = state.sortMode == mode;
+                  return ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      selected
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      color: selected ? theme.colorScheme.primary : null,
+                      size: 20,
+                    ),
+                    title: Text(mode.label),
+                    selected: selected,
+                    onTap: () => widget.cubit.setSortMode(mode),
+                  );
+                }),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 }
 
