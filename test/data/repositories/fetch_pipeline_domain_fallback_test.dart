@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/data/remote/cloudflare_interceptor.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
@@ -196,6 +198,62 @@ void main() {
         'https://d1.example.com/ping',
         'https://d2.example.com/ping',
       ]);
+    });
+
+    test('DioExceptionType.unknown（如 HandshakeException / response 为空）触发备用域名轮换',
+        () async {
+      final source = _FallbackTestSource();
+      final client = _FakeHttpClient((config) async {
+        final reqOpts = RequestOptions(path: config.url);
+        if (config.url.startsWith('https://d1.example.com')) {
+          throw DioException(
+            requestOptions: reqOpts,
+            type: DioExceptionType.unknown,
+            error: const HandshakeException('Connection terminated during handshake'),
+          );
+        }
+        return Response(requestOptions: reqOpts, statusCode: 200, data: 'ok');
+      });
+      final pipeline = FetchPipeline(client);
+
+      final resp = await pipeline.executeWithFallback(
+        pipeline.mergeHeaders(source.buildPing(), source),
+        source,
+        source.buildPing,
+      );
+
+      expect(resp.data, 'ok');
+      expect(client.requestedUrls, [
+        'https://d1.example.com/ping',
+        'https://d2.example.com/ping',
+      ]);
+      expect(source.effectiveBaseUrl, 'https://d2.example.com');
+    });
+
+    test('DioExceptionType.cancel 不触发备用域名轮换', () async {
+      final source = _FallbackTestSource();
+      final client = _FakeHttpClient((config) async {
+        final reqOpts = RequestOptions(path: config.url);
+        throw DioException(
+          requestOptions: reqOpts,
+          type: DioExceptionType.cancel,
+        );
+      });
+      final pipeline = FetchPipeline(client);
+
+      await expectLater(
+        () => pipeline.executeWithFallback(
+          pipeline.mergeHeaders(source.buildPing(), source),
+          source,
+          source.buildPing,
+        ),
+        throwsA(
+          isA<DioException>()
+              .having((e) => e.type, 'type', DioExceptionType.cancel),
+        ),
+      );
+      expect(client.requestedUrls, ['https://d1.example.com/ping']);
+      expect(source.effectiveBaseUrl, 'https://d1.example.com');
     });
 
     test('网关与源站不可达状态码 503 / 504 / 520..526 均触发域名轮换', () async {

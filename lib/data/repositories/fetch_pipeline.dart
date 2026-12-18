@@ -197,6 +197,10 @@ class FetchPipeline {
         e.type == DioExceptionType.connectionError) {
       return true;
     }
+    if (e.type == DioExceptionType.unknown &&
+        (e.response == null || (e.response!.statusCode ?? 0) < 400)) {
+      return true;
+    }
     final statusCode = e.response?.statusCode;
     if (statusCode == 403) {
       return true;
