@@ -1,9 +1,10 @@
+// ignore_for_file: avoid_print, depend_on_referenced_packages
 import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:comic_reader/data/sources/jcomic.dart';
 
 /// Manual verification script for JComic source.
-/// Run with: dart run test/verify_jcomic.dart
+/// Run with: dart run tools/manual_checks/verify_jcomic.dart
 void main() async {
   final source = JComic();
 

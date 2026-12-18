@@ -1,5 +1,6 @@
+// ignore_for_file: avoid_print
 // Quick test: verify h_comic SSR data parsing works
-// Run with: dart run test/verify_hcomic.dart
+// Run with: dart run tools/manual_checks/verify_hcomic.dart
 
 import 'dart:io';
 import 'dart:convert';

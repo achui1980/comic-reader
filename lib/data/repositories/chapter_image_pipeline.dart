@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:dio/dio.dart' show ResponseType;
 import 'package:flutter/foundation.dart';
 import 'package:comic_reader/core/models/fetch_config.dart';
 import 'package:comic_reader/data/remote/http_client.dart';
 import 'package:comic_reader/data/repositories/hanabi_chapter_decryptor.dart';
+import 'package:comic_reader/data/repositories/hanabi_wasm_unscrambler.dart';
 import 'package:comic_reader/data/sources/hanabi_manga.dart';
 import 'package:comic_reader/data/sources/hitomi.dart';
 import 'package:comic_reader/data/sources/jm_comic.dart';
@@ -35,13 +38,33 @@ class ChapterImagePipeline {
   final FetchPipeline _pipeline;
   final Wu55ChapterDecryptor _wu55Decryptor;
   final HanabiChapterDecryptor _hanabiDecryptor;
+  final int? _hanabiMaxConcurrentOverride;
 
   ChapterImagePipeline(
     this._httpClient,
     this._pipeline,
     this._wu55Decryptor,
-    this._hanabiDecryptor,
-  );
+    this._hanabiDecryptor, {
+    int? hanabiMaxConcurrent,
+  }) : _hanabiMaxConcurrentOverride = hanabiMaxConcurrent {
+    _hanabiDecryptor.attachWasmFallbackLoader(_downloadHanabiWasm);
+  }
+
+  /// 按平台自适应的花火解扰默认并发数：移动端（Android/iOS）为 2，桌面端/其他平台为 3。
+  int get defaultHanabiMaxConcurrent => _isMobile ? 2 : 3;
+
+  Future<Uint8List> _downloadHanabiWasm() async {
+    final response = await _httpClient.execute(
+      const FetchConfig(
+        url: HanabiWasmUnscrambler.remoteWasmUrl,
+        responseType: ResponseType.bytes,
+      ),
+    );
+    final data = response.data;
+    if (data is Uint8List) return data;
+    if (data is List<int>) return Uint8List.fromList(data);
+    throw StateError('Unexpected reader.wasm response type: ${data.runtimeType}');
+  }
 
   Future<ChapterResult> getChapter(
     String mangaId,
@@ -49,6 +72,7 @@ class ChapterImagePipeline {
     int page,
     MangaSource source, {
     dynamic extra,
+    int? hanabiMaxConcurrent,
   }) async {
     // Use source.firstPage for initial page (E-Hentai is 0-based)
     final effectivePage = page == 1 ? source.firstPage : page;
@@ -159,6 +183,7 @@ class ChapterImagePipeline {
         source,
         mangaId: mangaId,
         chapterId: chapterId,
+        maxConcurrent: hanabiMaxConcurrent,
       )) {
         decryptedImages = partial;
       }
@@ -219,6 +244,7 @@ class ChapterImagePipeline {
     int page,
     MangaSource source, {
     dynamic extra,
+    int? hanabiMaxConcurrent,
   }) async* {
     final effectivePage = page == 1 ? source.firstPage : page;
 
@@ -314,6 +340,7 @@ class ChapterImagePipeline {
         source,
         mangaId: mangaId,
         chapterId: chapterId,
+        maxConcurrent: hanabiMaxConcurrent,
       )) {
         yield ChapterResult(
           chapter: Chapter(
@@ -421,9 +448,11 @@ class ChapterImagePipeline {
     HanabiManga source, {
     String? mangaId,
     String? chapterId,
+    int? maxConcurrent,
   }) async* {
-    // 每页解扰瞬时占用约 21MB，移动端 4 路并发约 84MB，低端机有 OOM 风险。
-    final maxConcurrent = _isMobile ? 2 : 4;
+    // 控制瞬时多张大图 RGBA 峰值：移动端默认 2 路，桌面端/其他平台默认 3 路。
+    final effectiveMaxConcurrent =
+        maxConcurrent ?? _hanabiMaxConcurrentOverride ?? defaultHanabiMaxConcurrent;
     if (images.isEmpty) return;
 
     final results = List<ChapterImage?>.filled(images.length, null);
@@ -439,19 +468,18 @@ class ChapterImagePipeline {
     Completer<void>? wakeUp;
 
     void startNext() {
-      while (nextToStart < images.length && active.length < maxConcurrent) {
+      while (nextToStart < images.length &&
+          active.length < effectiveMaxConcurrent) {
         final i = nextToStart++;
-        final future = _hanabiDecryptor
-            .decrypt(
-              images[i],
-              source,
-              mangaId: mangaId,
-              chapterId: chapterId,
-              imageIndex: i,
-            )
-            .then((img) {
-              results[i] = img;
-            });
+        final future = _decryptHanabiPageWithSelfHeal(
+          images[i],
+          source,
+          mangaId: mangaId,
+          chapterId: chapterId,
+          imageIndex: i,
+        ).then((img) {
+          results[i] = img;
+        });
         active.add(future);
         unawaited(future.whenComplete(() {
           active.remove(future);
@@ -473,6 +501,38 @@ class ChapterImagePipeline {
       }
       yield results.sublist(0, readyPrefixLength).cast<ChapterImage>();
     }
+  }
+
+  /// 对 `file://` 缓存结果执行完整性校验（大小 > 64B 且头 4 字节魔数合法）；
+  /// 若发现 0 字节或损坏脏缓存文件，自动删除脏文件并重新走一次解密流程实现自愈。
+  Future<ChapterImage> _decryptHanabiPageWithSelfHeal(
+    ChapterImage image,
+    HanabiManga source, {
+    String? mangaId,
+    String? chapterId,
+    required int imageIndex,
+  }) async {
+    final first = await _hanabiDecryptor.decrypt(
+      image,
+      source,
+      mangaId: mangaId,
+      chapterId: chapterId,
+      imageIndex: imageIndex,
+    );
+    if (!kIsWeb && first.url.startsWith('file://')) {
+      final cachedFile = File(Uri.parse(first.url).toFilePath());
+      final valid = await validateOrPurgeHanabiCachedFile(cachedFile);
+      if (!valid) {
+        return _hanabiDecryptor.decrypt(
+          image,
+          source,
+          mangaId: mangaId,
+          chapterId: chapterId,
+          imageIndex: imageIndex,
+        );
+      }
+    }
+    return first;
   }
 
   /// getChapter's E-Hentai-style image-page resolver: silently *omits*

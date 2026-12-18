@@ -1,3 +1,4 @@
+// ignore_for_file: avoid_print
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
@@ -6,9 +7,6 @@ import 'package:encrypt/encrypt.dart' as e;
 
 void main() async {
   final dio = Dio();
-  final ts = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
-  final token = md5.convert(utf8.encode('${ts}18comicAPP')).toString();
-  final tokenparam = '$ts,2.0.21';
 
   // Test multiple albums - single chapter and multi-chapter
   final testIds = ['1446860', '1446861', '400222'];

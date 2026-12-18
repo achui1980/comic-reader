@@ -10,16 +10,20 @@ class ChapterItem extends Equatable {
   final String mangaId;
   final String title;
   final String? href;
+  final bool isLocked;
+  final String? updateTime;
 
   const ChapterItem({
     required this.id,
     required this.mangaId,
     required this.title,
     this.href,
+    this.isLocked = false,
+    this.updateTime,
   });
 
   @override
-  List<Object?> get props => [id, mangaId, title];
+  List<Object?> get props => [id, mangaId, title, isLocked, updateTime];
 }
 
 class ChapterImage extends Equatable {

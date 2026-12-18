@@ -71,47 +71,185 @@ Map<String, dynamic>? extractHanabiBookLdJson(String html) {
   }
 }
 
-/// Extracts the full chapter list embedded in a hanabimanga.com comic
-/// detail page's Next.js RSC flight payload. The data is present as a
-/// backslash-escaped JSON string (e.g. `\"chapters\":[...]`) rather than
-/// literal JSON, because it is nested inside a `self.__next_f.push([1,"..."])`
-/// script tag. Square brackets themselves are NOT escaped, so the array's
-/// extent can be found by simple bracket-depth counting; only the quotes
-/// inside need unescaping before `jsonDecode`.
+/// Extracts the `chapters` JSON array embedded inside the Next.js RSC
+/// flight payload (`self.__next_f.push([1,"..."])`) on a comic detail page,
+/// also supporting plain unescaped `"chapters":[...]` payloads.
 ///
-/// KNOWN LATENT RISK: the bracket-depth-matching below assumes chapter
-/// `title` strings (and every other string value inside the `chapters`
-/// array) never contain a literal `[` or `]` character. This mirrors the
-/// site's own JSON structure -- only quotes are backslash-escaped inside
-/// the RSC payload, brackets are not -- so a chapter titled e.g. `"第1话
-/// [番外]"` would throw off the depth count and break extraction for that
-/// comic. This is a documented assumption inherited from hanabimanga.com's
-/// actual output, not something fixed algorithmically here; if the site
-/// ever titles a chapter with a literal bracket, this needs revisiting.
+/// Tracks JSON string state (including RSC-escaped quotes `\"`, inner escaped
+/// quotes `\\\"`, and escaped backslashes `\\\\`) so literal `[` or `]` inside
+/// chapter titles or other string fields never corrupt bracket depth counting.
 List<Map<String, dynamic>> extractHanabiChapters(String html) {
-  const marker = r'\"chapters\":[';
-  final markerIndex = html.indexOf(marker);
-  if (markerIndex == -1) return const [];
+  const escapedMarker = r'\"chapters\":[';
+  final escapedIndex = html.indexOf(escapedMarker);
+  if (escapedIndex != -1) {
+    final arrayStart = escapedIndex + escapedMarker.length - 1;
+    return _scanHanabiChaptersArray(html, arrayStart, rscEscaped: true);
+  }
 
-  final arrayStart = markerIndex + marker.length - 1; // index of '['
+  const plainMarker = '"chapters":[';
+  final plainIndex = html.indexOf(plainMarker);
+  if (plainIndex != -1) {
+    final arrayStart = plainIndex + plainMarker.length - 1;
+    return _scanHanabiChaptersArray(html, arrayStart, rscEscaped: false);
+  }
+
+  return const [];
+}
+
+List<Map<String, dynamic>> _scanHanabiChaptersArray(
+  String source,
+  int arrayStart, {
+  required bool rscEscaped,
+}) {
+  final jsonBuf = StringBuffer();
   var depth = 0;
-  var i = arrayStart;
-  for (; i < html.length; i++) {
-    final ch = html[i];
-    if (ch == '[') depth++;
-    if (ch == ']') {
+  var inJsonString = false;
+  var jsonEscaped = false;
+
+  for (var i = arrayStart; i < source.length; i++) {
+    String decodedChar;
+    final ch = source[i];
+
+    if (rscEscaped) {
+      // Unescaped quote closes the outer JS string literal in __next_f.push.
+      if (ch == '"') break;
+      if (ch == r'\') {
+        if (i + 1 >= source.length) break;
+        final next = source[++i];
+        switch (next) {
+          case '"':
+            decodedChar = '"';
+          case r'\':
+            decodedChar = r'\';
+          case '/':
+            decodedChar = '/';
+          case 'b':
+            decodedChar = '\b';
+          case 'f':
+            decodedChar = '\f';
+          case 'n':
+            decodedChar = '\n';
+          case 'r':
+            decodedChar = '\r';
+          case 't':
+            decodedChar = '\t';
+          case 'u':
+            if (i + 4 < source.length) {
+              final hex = source.substring(i + 1, i + 5);
+              final codeUnit = int.tryParse(hex, radix: 16);
+              if (codeUnit != null) {
+                decodedChar = String.fromCharCode(codeUnit);
+                i += 4;
+              } else {
+                decodedChar = next;
+              }
+            } else {
+              decodedChar = next;
+            }
+          default:
+            decodedChar = next;
+        }
+      } else {
+        decodedChar = ch;
+      }
+    } else {
+      decodedChar = ch;
+    }
+
+    jsonBuf.write(decodedChar);
+
+    if (inJsonString) {
+      if (jsonEscaped) {
+        jsonEscaped = false;
+      } else if (decodedChar == r'\') {
+        jsonEscaped = true;
+      } else if (decodedChar == '"') {
+        inJsonString = false;
+      }
+      continue;
+    }
+
+    if (decodedChar == '"') {
+      inJsonString = true;
+    } else if (decodedChar == '[') {
+      depth++;
+    } else if (decodedChar == ']') {
       depth--;
       if (depth == 0) {
-        i++; // move past the closing ']'
         break;
       }
     }
   }
 
-  final rawArray = html.substring(arrayStart, i);
-  final unescaped = rawArray.replaceAll(r'\"', '"');
-  final decoded = jsonDecode(unescaped) as List<dynamic>;
-  return decoded.cast<Map<String, dynamic>>();
+  if (depth != 0) return const [];
+
+  try {
+    final decoded = jsonDecode(jsonBuf.toString());
+    if (decoded is! List) return const [];
+    return decoded.whereType<Map<String, dynamic>>().toList();
+  } catch (_) {
+    return const [];
+  }
+}
+
+const Set<String> _hanabiFreeCategories = {
+  'free',
+  'normal',
+  'volume',
+  'special',
+};
+
+const Set<String> _hanabiUnlockedStatuses = {
+  'free',
+  'unlocked',
+  'open',
+  'none',
+};
+
+bool _isHanabiChapterLocked(Map<String, dynamic> chapter) {
+  if (chapter['is_locked'] == true ||
+      chapter['locked'] == true ||
+      chapter['is_vip'] == true ||
+      chapter['vip_only'] == true ||
+      chapter['is_paid'] == true) {
+    return true;
+  }
+
+  final lockStatus = (chapter['lock_status'] as String?)?.trim().toLowerCase();
+  if (lockStatus != null &&
+      lockStatus.isNotEmpty &&
+      !_hanabiUnlockedStatuses.contains(lockStatus)) {
+    return true;
+  }
+
+  final category = (chapter['category'] as String?)?.trim().toLowerCase();
+  if (category != null &&
+      category.isNotEmpty &&
+      !_hanabiFreeCategories.contains(category)) {
+    return true;
+  }
+
+  return false;
+}
+
+String? _formatHanabiUpdateTime(Object? raw) {
+  if (raw is! String) return null;
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+
+  final datePrefix = RegExp(r'^(\d{4}-\d{2}-\d{2})').firstMatch(trimmed);
+  if (datePrefix != null) {
+    return datePrefix.group(1);
+  }
+
+  final parsed = DateTime.tryParse(trimmed);
+  if (parsed != null) {
+    final y = parsed.year.toString().padLeft(4, '0');
+    final m = parsed.month.toString().padLeft(2, '0');
+    final d = parsed.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+  return trimmed;
 }
 
 /// HanabiManga (花火漫画) source plugin.
@@ -129,10 +267,12 @@ List<Map<String, dynamic>> extractHanabiChapters(String html) {
 class HanabiManga extends MangaSource {
   static const String sourceId = 'hanabi_manga';
   static const String _baseUrl = 'https://web.hanabimanga.com';
+  static const int _searchPageSize = 24;
 
   String? _accessToken;
   String? _refreshToken;
   DateTime? _expiresAt;
+  int _lastSearchPage = 1;
 
   @override
   String get id => sourceId;
@@ -374,6 +514,8 @@ class HanabiManga extends MangaSource {
 
   @override
   FetchConfig prepareSearchFetch(String keyword, int page, Map<String, String> filters) {
+    final normalizedPage = page < 1 ? 1 : page;
+    _lastSearchPage = normalizedPage;
     final bearerToken =
         (_accessToken != null &&
                 _expiresAt != null &&
@@ -391,19 +533,41 @@ class HanabiManga extends MangaSource {
       },
       body: jsonEncode({
         'search_term': keyword,
-        'page_number': page,
-        'items_per_page': 24,
+        'page_number': normalizedPage,
+        'items_per_page': _searchPageSize,
       }),
     );
   }
 
   @override
   List<MangaSummary> parseSearch(dynamic response) {
-    final list = response is String
-        ? jsonDecode(response) as List<dynamic>
-        : response as List<dynamic>;
-    return list.map((item) {
-      final map = item as Map<String, dynamic>;
+    if (response == null) return const [];
+    final dynamic decoded;
+    if (response is String) {
+      final trimmed = response.trim();
+      if (trimmed.isEmpty) return const [];
+      decoded = jsonDecode(trimmed);
+    } else {
+      decoded = response;
+    }
+    if (decoded is! List || decoded.isEmpty) return const [];
+
+    final firstMap = decoded.first is Map<String, dynamic>
+        ? decoded.first as Map<String, dynamic>
+        : null;
+    final totalCount = (firstMap?['total_count'] as num?)?.toInt();
+    final offset = (_lastSearchPage - 1) * _searchPageSize;
+    if (totalCount != null && totalCount >= 0 && offset >= totalCount) {
+      return const [];
+    }
+
+    final effectiveItems = (totalCount != null &&
+            totalCount > offset &&
+            offset + decoded.length > totalCount)
+        ? decoded.take(totalCount - offset)
+        : decoded;
+
+    return effectiveItems.whereType<Map<String, dynamic>>().map((map) {
       return MangaSummary(
         id: '${map['id']}',
         sourceId: sourceId,
@@ -413,7 +577,7 @@ class HanabiManga extends MangaSource {
         altTitles:
             (map['aliases'] as List<dynamic>?)?.map((e) => e.toString()).toList() ??
                 const [],
-        chapterCount: map['chapters_count'] as int?,
+        chapterCount: (map['chapters_count'] as num?)?.toInt(),
       );
     }).toList();
   }
@@ -455,9 +619,15 @@ class HanabiManga extends MangaSource {
 
     final rawChapters = extractHanabiChapters(htmlStr);
     final chapters = rawChapters.map((c) {
-      final idx = c['idx'] as int;
+      final idx = (c['idx'] as num).toInt();
       final chapterTitle = c['title'] as String? ?? '第$idx话';
-      return ChapterItem(id: 'chapter-$idx', mangaId: mangaId, title: chapterTitle);
+      return ChapterItem(
+        id: 'chapter-$idx',
+        mangaId: mangaId,
+        title: chapterTitle,
+        isLocked: _isHanabiChapterLocked(c),
+        updateTime: _formatHanabiUpdateTime(c['updated_at'] ?? c['created_at']),
+      );
     }).toList();
 
     return MangaDetail(

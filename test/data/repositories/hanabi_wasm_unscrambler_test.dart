@@ -1,13 +1,25 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:comic_reader/data/repositories/hanabi_wasm_unscrambler.dart';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+class _FailingAssetBundle extends CachingAssetBundle {
+  @override
+  Future<ByteData> load(String key) async {
+    throw StateError('Simulated unavailable asset: $key');
+  }
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const expectedUnscrambledHash =
+      '410f8598a95efb975e3ce55f441b6fee551a6b9d049fedf8464e3eebb3cd29d3';
+
   test('unscramble decrypts a real scrambled page using the real reader.wasm', () async {
     final wasmBytes = await File('test/fixtures/hanabi/reader.wasm').readAsBytes();
     final scrambledBytes =
@@ -18,14 +30,6 @@ void main() {
     expect(decoded.height, 1372);
     final rgba = decoded.getBytes(order: img.ChannelOrder.rgba);
 
-    // These hashes reflect package:image's own pure-Dart WebP decode, which
-    // is NOT bit-exact with libwebp/Pillow for lossy WebP (a known
-    // limitation of pure-Dart WebP decoders: ~1.5% of pixels differ from a
-    // libwebp decode by small rounding amounts, e.g. chroma-upsampling/IDCT
-    // differences). They are self-consistent end-to-end validation of the
-    // real production decode+unscramble pipeline (img.decodeImage ->
-    // HanabiWasmUnscrambler.unscramble), not an external ground truth
-    // derived from a reference decoder.
     final scrambledHash = sha256.convert(rgba).toString();
     expect(
       scrambledHash,
@@ -35,8 +39,8 @@ void main() {
     final ticket = base64Decode('Qi7trobdcZGeZuodLH1829AVM+00eSykQq83KThsKIM=');
     final nonce = base64Decode('ZkfsVQTteF2Ab4Ha');
 
-    final unscrambler = HanabiWasmUnscrambler();
-    await unscrambler.ensureLoaded(wasmBytesOverride: wasmBytes);
+    final unscrambler = HanabiWasmUnscrambler(wasmBytes: wasmBytes);
+    await unscrambler.ensureLoaded();
     final result = await unscrambler.unscramble(
       rgba,
       decoded.width,
@@ -49,10 +53,7 @@ void main() {
 
     expect(result.length, 5268480);
     final resultHash = sha256.convert(result).toString();
-    expect(
-      resultHash,
-      '410f8598a95efb975e3ce55f441b6fee551a6b9d049fedf8464e3eebb3cd29d3',
-    );
+    expect(resultHash, expectedUnscrambledHash);
   });
 
   test(
@@ -72,21 +73,9 @@ void main() {
       final unscrambler = HanabiWasmUnscrambler();
       await unscrambler.ensureLoaded(wasmBytesOverride: wasmBytes);
 
-      const expectedHash =
-          '410f8598a95efb975e3ce55f441b6fee551a6b9d049fedf8464e3eebb3cd29d3';
-
-      // Call unscramble() 3 times sequentially against the SAME loaded
-      // instance, re-using the same source bytes each time. This was
-      // added while investigating a suspected leak of the ticket/nonce/
-      // image input buffers; verification proved the WASM `unscramble`
-      // export already frees those buffers internally (adding a caller-
-      // side dealloc call double-frees and traps). This test guards
-      // against a regression of that ownership assumption by proving
-      // repeated calls against the same instance keep succeeding with
-      // the correct result.
       for (var i = 0; i < 3; i++) {
         final result = await unscrambler.unscramble(
-          Uint8List.fromList(rgba), // fresh copy each call, like real usage
+          Uint8List.fromList(rgba),
           decoded.width,
           decoded.height,
           Uint8List.fromList(ticket),
@@ -96,8 +85,84 @@ void main() {
         );
         expect(result.length, 5268480, reason: 'call #$i result length');
         final hash = sha256.convert(result).toString();
-        expect(hash, expectedHash, reason: 'call #$i result hash');
+        expect(hash, expectedUnscrambledHash, reason: 'call #$i result hash');
       }
+    },
+  );
+
+  test(
+    'ensureLoaded loads bundled assets/wasm/hanabi_reader.wasm offline without network or overrides',
+    () async {
+      final scrambledBytes =
+          await File('test/fixtures/hanabi/scrambled_page001.webp').readAsBytes();
+      final decoded = img.decodeImage(scrambledBytes)!;
+      final rgba = decoded.getBytes(order: img.ChannelOrder.rgba);
+      final ticket = base64Decode('Qi7trobdcZGeZuodLH1829AVM+00eSykQq83KThsKIM=');
+      final nonce = base64Decode('ZkfsVQTteF2Ab4Ha');
+
+      var fallbackCalled = false;
+      final unscrambler = HanabiWasmUnscrambler(
+        fallbackLoader: () async {
+          fallbackCalled = true;
+          throw StateError('fallbackLoader should not be called when asset exists');
+        },
+      );
+
+      await unscrambler.ensureLoaded();
+      expect(fallbackCalled, isFalse);
+
+      final result = await unscrambler.unscramble(
+        rgba,
+        decoded.width,
+        decoded.height,
+        ticket,
+        nonce,
+        4,
+        4,
+      );
+      expect(sha256.convert(result).toString(), expectedUnscrambledHash);
+    },
+  );
+
+  test(
+    'ensureLoaded coalesces concurrent calls into a single load and resets _loading on failure for retry',
+    () async {
+      final wasmBytes = await File('test/fixtures/hanabi/reader.wasm').readAsBytes();
+
+      var loaderAttempts = 0;
+      var shouldFail = true;
+      final unscrambler = HanabiWasmUnscrambler(
+        assetBundle: _FailingAssetBundle(),
+        fallbackLoader: () async {
+          loaderAttempts++;
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          if (shouldFail) {
+            throw StateError('transient download failure');
+          }
+          return wasmBytes;
+        },
+      );
+
+      // Concurrent failing calls share the same in-flight Future (1 attempt) and clear _loading afterwards.
+      await expectLater(
+        Future.wait([
+          unscrambler.ensureLoaded(),
+          unscrambler.ensureLoaded(),
+          unscrambler.ensureLoaded(),
+        ]),
+        throwsStateError,
+      );
+      expect(loaderAttempts, 1);
+
+      // Subsequent retry succeeds and concurrent callers still share 1 compilation.
+      shouldFail = false;
+      await Future.wait([
+        unscrambler.ensureLoaded(),
+        unscrambler.ensureLoaded(),
+        unscrambler.ensureLoaded(),
+        unscrambler.ensureLoaded(),
+      ]);
+      expect(loaderAttempts, 2);
     },
   );
 }
