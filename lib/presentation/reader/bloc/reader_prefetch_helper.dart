@@ -147,10 +147,21 @@ class ReaderHistoryTracker {
     required ReaderState state,
     required int initialPage,
     required int totalPages,
+    int visiblePageCount = 1,
+    int? lastVisiblePageIndex,
   }) {
+    final span = visiblePageCount > 1 ? visiblePageCount - 1 : 0;
+    final effectiveInitialLast = lastVisiblePageIndex != null &&
+            lastVisiblePageIndex > initialPage + span
+        ? lastVisiblePageIndex
+        : initialPage + span;
+    final effectiveCurrentLast = lastVisiblePageIndex != null &&
+            lastVisiblePageIndex > state.currentPage + span
+        ? lastVisiblePageIndex
+        : state.currentPage + span;
     if (totalPages <= 1 ||
-        initialPage >= totalPages - 1 ||
-        state.currentPage >= totalPages - 1) {
+        effectiveInitialLast >= totalPages - 1 ||
+        effectiveCurrentLast >= totalPages - 1) {
       maybeMarkChapterRead(state.sourceId, state.mangaId, state.chapterId);
     }
   }
@@ -159,6 +170,8 @@ class ReaderHistoryTracker {
     required ReaderState state,
     required ResolvedChapterPage resolved,
     bool requireChapterId = true,
+    int visiblePageCount = 1,
+    int? lastVisiblePageIndex,
   }) {
     if (state.sourceId.isEmpty || state.mangaId.isEmpty) return;
     if (requireChapterId && resolved.chapterId.isEmpty) return;
@@ -175,9 +188,37 @@ class ReaderHistoryTracker {
     );
     final total = resolved.chapterTotalPages;
     if (total <= 0) return;
-    final isLastTwoPages = resolved.pageInChapter >= total - 2;
-    final isPastEightyPercent = (resolved.pageInChapter + 1) / total >= 0.8;
-    if (isLastTwoPages || isPastEightyPercent) {
+
+    int effectiveLastPage = resolved.pageInChapter;
+    if (visiblePageCount > 1) {
+      final bySpan = resolved.pageInChapter + visiblePageCount - 1;
+      if (bySpan > effectiveLastPage) {
+        effectiveLastPage = bySpan;
+      }
+    }
+    if (lastVisiblePageIndex != null) {
+      int localLast = lastVisiblePageIndex;
+      if (state.chapterBoundaries.isNotEmpty) {
+        final resolvedLast =
+            resolveChapterForGlobalPage(state, lastVisiblePageIndex);
+        if (resolvedLast.chapterId == resolved.chapterId) {
+          localLast = resolvedLast.pageInChapter;
+        } else {
+          localLast = resolved.pageInChapter;
+        }
+      }
+      if (localLast > effectiveLastPage) {
+        effectiveLastPage = localLast;
+      }
+    }
+    if (effectiveLastPage >= total) {
+      effectiveLastPage = total - 1;
+    }
+
+    final isAtEnd = effectiveLastPage >= total - 1;
+    final isLastTwoPages = total >= 4 && effectiveLastPage >= total - 2;
+    final isPastEightyPercent = (effectiveLastPage + 1) / total >= 0.8;
+    if (isAtEnd || isLastTwoPages || isPastEightyPercent) {
       maybeMarkChapterRead(state.sourceId, state.mangaId, resolved.chapterId);
     }
   }

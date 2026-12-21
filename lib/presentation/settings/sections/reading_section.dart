@@ -62,6 +62,46 @@ class ReadingSection extends StatelessWidget {
                 cubit.setReadingDirection(set.first),
           ),
         ),
+        ListTile(
+          title: const Text('双页模式'),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_dualPageModeDescription(state.settings.dualPageMode)),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<DualPageMode>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: DualPageMode.single,
+                      label: Text('关闭'),
+                    ),
+                    ButtonSegment(
+                      value: DualPageMode.auto,
+                      label: Text('自动（宽屏）'),
+                    ),
+                    ButtonSegment(
+                      value: DualPageMode.dual,
+                      label: Text('强制开启'),
+                    ),
+                  ],
+                  selected: {state.settings.dualPageMode},
+                  onSelectionChanged: (set) =>
+                      cubit.setDualPageMode(set.first),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (state.settings.dualPageMode != DualPageMode.single)
+          SwitchListTile(
+            title: const Text('首页封面单独显示'),
+            subtitle: const Text('每章第 1 页独占一屏，从第 2 页起左右成对拼接'),
+            value: state.settings.dualPageCoverAlone,
+            onChanged: cubit.setDualPageCoverAlone,
+          ),
         SwitchListTile(
           title: const Text('自动翻页'),
           subtitle: Text(
@@ -87,5 +127,16 @@ class ReadingSection extends StatelessWidget {
         const Divider(),
       ],
     );
+  }
+
+  String _dualPageModeDescription(DualPageMode mode) {
+    switch (mode) {
+      case DualPageMode.single:
+        return '已关闭（始终单页显示）';
+      case DualPageMode.auto:
+        return '宽屏横屏时自动并排显示两页';
+      case DualPageMode.dual:
+        return '横向翻页时强制并排显示两页';
+    }
   }
 }

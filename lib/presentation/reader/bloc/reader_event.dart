@@ -1,4 +1,7 @@
+import 'dart:ui' show Size;
+
 import 'package:equatable/equatable.dart';
+import 'package:comic_reader/data/local/settings_store.dart' show DualPageMode;
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'reader_state.dart';
 
@@ -187,4 +190,50 @@ class TranslatePageRetried extends ReaderEvent {
 
   @override
   List<Object?> get props => [pageIndex];
+}
+
+/// Change dual-page spread mode (`single` / `auto` / `dual`) and persist it.
+class ChangeDualPageMode extends ReaderEvent {
+  final DualPageMode mode;
+  const ChangeDualPageMode(this.mode);
+
+  @override
+  List<Object?> get props => [mode];
+}
+
+/// Toggle whether page 0 of each chapter stands alone in dual-page mode.
+class ToggleDualPageCoverAlone extends ReaderEvent {
+  const ToggleDualPageCoverAlone();
+}
+
+/// Toggle automatic white/black border cropping and persist it.
+class ToggleCropBorders extends ReaderEvent {
+  const ToggleCropBorders();
+}
+
+/// Reports the decoded pixel dimensions of [pageIndex] so [ReaderBloc] can
+/// classify wide/landscape pages (`width / height > 1.15`).
+class ReportPageImageSize extends ReaderEvent {
+  final int pageIndex;
+  final double width;
+  final double height;
+
+  const ReportPageImageSize({
+    required this.pageIndex,
+    required this.width,
+    required this.height,
+  });
+
+  @override
+  List<Object?> get props => [pageIndex, width, height];
+}
+
+/// Reports the current reader viewport size so [ReaderBloc] can evaluate
+/// `DualPageMode.auto` and spread boundaries accurately.
+class ReportViewportSize extends ReaderEvent {
+  final Size size;
+  const ReportViewportSize(this.size);
+
+  @override
+  List<Object?> get props => [size];
 }

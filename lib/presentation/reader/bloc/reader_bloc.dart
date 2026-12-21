@@ -10,6 +10,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 
+import '../spread_layout_calculator.dart';
 import '../widgets/manga_image_loader.dart';
 import 'reader_event.dart';
 import 'reader_prefetch_helper.dart';
@@ -27,6 +28,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   final MangaRepository _repository;
   final settings.SettingsStore _settingsStore;
   final ReaderHistoryTracker _historyTracker;
+  final SerialAsyncQueue _settingsWriteQueue = SerialAsyncQueue();
   late final ReaderPrefetchHelper _prefetchHelper;
   late final ReaderTranslationCoordinator _translationCoordinator;
 
@@ -91,6 +93,11 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     on<TranslateChapterToggled>(_onTranslateChapterToggled);
     on<TranslatePageRequested>(_onTranslatePageRequested);
     on<TranslatePageRetried>(_onTranslatePageRetried);
+    on<ChangeDualPageMode>(_onChangeDualPageMode);
+    on<ToggleDualPageCoverAlone>(_onToggleDualPageCoverAlone);
+    on<ToggleCropBorders>(_onToggleCropBorders);
+    on<ReportPageImageSize>(_onReportPageImageSize);
+    on<ReportViewportSize>(_onReportViewportSize);
     _applySettings();
   }
 
@@ -113,6 +120,10 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       showTapZones: s.showTapZones,
       volumeKeyTurn: s.volumeKeyTurn,
       translationFeatureEnabled: s.mangaTranslationEnabled,
+      dualPageMode: s.dualPageMode,
+      dualPageCoverAlone: s.dualPageCoverAlone,
+      cropBorders: s.cropBorders,
+      seekPage: state.seekPage,
     ));
 
     if (s.autoPageTurn) {
@@ -134,9 +145,19 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   }
 
   void _onAutoPageTick(AutoPageTick event, Emitter<ReaderState> emit) {
-    if (state.status == ReaderStatus.loaded &&
-        state.currentPage < state.totalPages - 1) {
-      final nextPage = state.currentPage + 1;
+    if (state.status != ReaderStatus.loaded) {
+      _autoPageTimer?.cancel();
+      _autoPageTimer = null;
+      return;
+    }
+
+    final int? nextPage = state.isDualPageActive
+        ? state.nextSpreadPrimaryPage()
+        : (state.currentPage < state.totalPages - 1
+            ? state.currentPage + 1
+            : null);
+
+    if (nextPage != null) {
       final resolved = resolveChapterForGlobalPage(state, nextPage);
       emit(state.copyWith(
         currentPage: nextPage,
@@ -145,7 +166,8 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
         chapterTitle: resolved.chapterTitle,
         currentChapterIndex: resolved.chapterIndex,
       ));
-      _historyTracker.recordPageProgress(state: state, resolved: resolved);
+      _recordCurrentSpreadProgress(resolved: resolved);
+      _enqueueActiveSpreadTranslationsIfNeeded();
     } else {
       _autoPageTimer?.cancel();
       _autoPageTimer = null;
@@ -180,6 +202,10 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       volumeKeyTurn: s.volumeKeyTurn,
       translationEnabled: false,
       pageTranslations: const {},
+      dualPageMode: s.dualPageMode,
+      dualPageCoverAlone: s.dualPageCoverAlone,
+      cropBorders: s.cropBorders,
+      widePageIndices: const {},
     ));
 
     try {
@@ -246,8 +272,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       }
 
       emit(state.copyWith(isProgressiveLoading: false));
-      _historyTracker.markReadIfCompletedOnLoad(
-        state: state,
+      _markCompletedOnLoadForCurrentSpread(
         initialPage: _chapterInitialPage,
         totalPages: state.images.length,
       );
@@ -294,8 +319,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     }
 
     if (event.isComplete) {
-      _historyTracker.markReadIfCompletedOnLoad(
-        state: state,
+      _markCompletedOnLoadForCurrentSpread(
         initialPage: _chapterInitialPage,
         totalPages: event.images.length,
       );
@@ -313,14 +337,18 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       currentChapterIndex: resolved.chapterIndex,
     ));
 
-    _historyTracker.recordPageProgress(
-      state: state,
+    _recordCurrentSpreadProgress(
       resolved: resolved,
       requireChapterId: false,
     );
+    _enqueueActiveSpreadTranslationsIfNeeded();
+
+    final lastVisible = state.isDualPageActive
+        ? (state.currentSpread?.lastPage ?? event.page)
+        : event.page;
 
     if (state.images.isNotEmpty &&
-        event.page >= state.images.length - 2 &&
+        lastVisible >= state.images.length - 2 &&
         state.canAppendNext) {
       add(const PrefetchNextChapter());
     }
@@ -431,6 +459,12 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   }
 
   void _onRefreshChapter(RefreshChapter event, Emitter<ReaderState> emit) {
+    if (state.widePageIndices.isNotEmpty) {
+      emit(state.copyWith(
+        widePageIndices: const {},
+        seekPage: state.seekPage,
+      ));
+    }
     if (state.sourceId.isEmpty ||
         state.mangaId.isEmpty ||
         state.chapterId.isEmpty) {
@@ -454,7 +488,8 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       chapterTitle: resolved.chapterTitle,
       currentChapterIndex: resolved.chapterIndex,
     ));
-    _historyTracker.recordPageProgress(state: state, resolved: resolved);
+    _recordCurrentSpreadProgress(resolved: resolved);
+    _enqueueActiveSpreadTranslationsIfNeeded();
   }
 
   void _onClearSeek(ClearSeek event, Emitter<ReaderState> emit) {
@@ -463,13 +498,206 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     }
   }
 
+  Future<void> _onChangeDualPageMode(
+    ChangeDualPageMode event,
+    Emitter<ReaderState> emit,
+  ) async {
+    emit(state.copyWith(
+      dualPageMode: event.mode,
+      seekPage: state.seekPage,
+    ));
+    _enqueueActiveSpreadTranslationsIfNeeded();
+    _persistSettings((s) => s.copyWith(dualPageMode: event.mode));
+  }
+
+  Future<void> _onToggleDualPageCoverAlone(
+    ToggleDualPageCoverAlone event,
+    Emitter<ReaderState> emit,
+  ) async {
+    final nextValue = !state.dualPageCoverAlone;
+    emit(state.copyWith(
+      dualPageCoverAlone: nextValue,
+      seekPage: state.seekPage,
+    ));
+    _enqueueActiveSpreadTranslationsIfNeeded();
+    _persistSettings((s) => s.copyWith(dualPageCoverAlone: nextValue));
+  }
+
+  Future<void> _onToggleCropBorders(
+    ToggleCropBorders event,
+    Emitter<ReaderState> emit,
+  ) async {
+    final nextValue = !state.cropBorders;
+    emit(state.copyWith(
+      cropBorders: nextValue,
+      seekPage: state.seekPage,
+    ));
+    _persistSettings((s) => s.copyWith(cropBorders: nextValue));
+  }
+
+  void _onReportPageImageSize(
+    ReportPageImageSize event,
+    Emitter<ReaderState> emit,
+  ) {
+    if (event.width <= 0 ||
+        event.height <= 0 ||
+        !event.width.isFinite ||
+        !event.height.isFinite) {
+      return;
+    }
+    final maxPages =
+        state.images.isNotEmpty ? state.images.length : state.totalPages;
+    if (maxPages <= 0 || event.pageIndex < 0 || event.pageIndex >= maxPages) {
+      return;
+    }
+
+    final isWide =
+        SpreadLayoutCalculator.isWideAspectRatio(event.width, event.height);
+    final alreadyWide = state.widePageIndices.contains(event.pageIndex);
+    if (isWide == alreadyWide) return;
+
+    final updated = Set<int>.of(state.widePageIndices);
+    if (isWide) {
+      updated.add(event.pageIndex);
+    } else {
+      updated.remove(event.pageIndex);
+    }
+    emit(state.copyWith(
+      widePageIndices: Set<int>.unmodifiable(updated),
+      seekPage: state.seekPage,
+    ));
+    _enqueueActiveSpreadTranslationsIfNeeded();
+  }
+
+  void _onReportViewportSize(
+    ReportViewportSize event,
+    Emitter<ReaderState> emit,
+  ) {
+    final size = event.size;
+    if (size.width <= 0 ||
+        size.height <= 0 ||
+        !size.width.isFinite ||
+        !size.height.isFinite) {
+      return;
+    }
+    if (size == state.viewportSize) return;
+    emit(state.copyWith(
+      viewportSize: size,
+      seekPage: state.seekPage,
+    ));
+    _enqueueActiveSpreadTranslationsIfNeeded();
+  }
+
+  void _persistSettings(
+    settings.AppSettings Function(settings.AppSettings current) update,
+  ) {
+    unawaited(
+      _settingsWriteQueue.enqueue(
+        () async {
+          final current = await _settingsStore.load();
+          await _settingsStore.save(update(current));
+        },
+        onError: (e, stack) =>
+            _log.warning('Failed to persist reader settings: $e', e, stack),
+      ),
+    );
+  }
+
+  void _markCompletedOnLoadForCurrentSpread({
+    required int initialPage,
+    required int totalPages,
+  }) {
+    if (!state.isDualPageActive) {
+      _historyTracker.markReadIfCompletedOnLoad(
+        state: state,
+        initialPage: initialPage,
+        totalPages: totalPages,
+      );
+      return;
+    }
+    final spreads = state.spreads;
+    final initIdx = SpreadLayoutCalculator.spreadIndexForPage(
+      spreads,
+      initialPage,
+    );
+    final initSlot = initIdx >= 0 ? spreads[initIdx] : null;
+    final curSlot = state.currentSpread;
+
+    final visiblePageCount = (curSlot?.pageCount ?? 1) > (initSlot?.pageCount ?? 1)
+        ? (curSlot?.pageCount ?? 1)
+        : (initSlot?.pageCount ?? 1);
+    int? lastVisiblePageIndex = curSlot?.lastPage;
+    if (initSlot != null &&
+        (lastVisiblePageIndex == null ||
+            initSlot.lastPage > lastVisiblePageIndex)) {
+      lastVisiblePageIndex = initSlot.lastPage;
+    }
+
+    _historyTracker.markReadIfCompletedOnLoad(
+      state: state,
+      initialPage: initialPage,
+      totalPages: totalPages,
+      visiblePageCount: visiblePageCount,
+      lastVisiblePageIndex: lastVisiblePageIndex,
+    );
+  }
+
+  void _recordCurrentSpreadProgress({
+    required ResolvedChapterPage resolved,
+    bool requireChapterId = true,
+  }) {
+    final slot = state.isDualPageActive ? state.currentSpread : null;
+    _historyTracker.recordPageProgress(
+      state: state,
+      resolved: resolved,
+      requireChapterId: requireChapterId,
+      visiblePageCount: slot?.pageCount ?? 1,
+      lastVisiblePageIndex: slot?.lastPage,
+    );
+  }
+
+  void _enqueuePageIfIdle(int pageIndex) {
+    final info = state.pageTranslations[pageIndex] ?? PageTranslationInfo.idle;
+    if (info.status != PageTranslationStatus.idle) return;
+    _translationCoordinator.enqueuePage(pageIndex);
+  }
+
+  void _enqueuePageIfNotDone(int pageIndex) {
+    final info = state.pageTranslations[pageIndex];
+    if (info?.status == PageTranslationStatus.done) return;
+    _translationCoordinator.enqueuePage(pageIndex);
+  }
+
+  void _enqueueActiveSpreadTranslationsIfNeeded() {
+    if (!state.translationEnabled || !state.isDualPageActive) return;
+    final slot = state.currentSpread;
+    if (slot == null) return;
+    _enqueuePageIfIdle(slot.leftPage);
+    if (slot.rightPage != null) {
+      _enqueuePageIfIdle(slot.rightPage!);
+    }
+  }
+
   Future<void> _onTranslateChapterToggled(
     TranslateChapterToggled event,
     Emitter<ReaderState> emit,
   ) async {
     if (!state.translationFeatureEnabled) return;
-    emit(state.copyWith(translationEnabled: event.enabled));
+    emit(state.copyWith(
+      translationEnabled: event.enabled,
+      seekPage: state.seekPage,
+    ));
     if (event.enabled) {
+      if (state.isDualPageActive) {
+        final slot = state.currentSpread;
+        if (slot != null) {
+          _enqueuePageIfNotDone(slot.leftPage);
+          if (slot.rightPage != null) {
+            _enqueuePageIfNotDone(slot.rightPage!);
+          }
+          return;
+        }
+      }
       _translationCoordinator.enqueuePage(state.currentPage);
     } else {
       _translationCoordinator.clearPendingQueue();
@@ -481,10 +709,19 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     Emitter<ReaderState> emit,
   ) async {
     if (!state.translationEnabled) return;
-    final info =
-        state.pageTranslations[event.pageIndex] ?? PageTranslationInfo.idle;
-    if (info.status != PageTranslationStatus.idle) return;
-    _translationCoordinator.enqueuePage(event.pageIndex);
+    _enqueuePageIfIdle(event.pageIndex);
+    if (state.isDualPageActive) {
+      final spreads = state.spreads;
+      final idx =
+          SpreadLayoutCalculator.spreadIndexForPage(spreads, event.pageIndex);
+      if (idx >= 0) {
+        final slot = spreads[idx];
+        _enqueuePageIfIdle(slot.leftPage);
+        if (slot.rightPage != null) {
+          _enqueuePageIfIdle(slot.rightPage!);
+        }
+      }
+    }
   }
 
   Future<void> _onTranslatePageRetried(
@@ -500,6 +737,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     _prefetchHelper.dispose();
     _translationCoordinator.dispose();
     await _chapterStreamSubscription?.cancel();
+    await _settingsWriteQueue.drain();
     await _historyTracker.flush();
     return super.close();
   }

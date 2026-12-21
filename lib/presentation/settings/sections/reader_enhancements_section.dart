@@ -54,6 +54,12 @@ class ReaderEnhancementsSection extends StatelessWidget {
           onChanged: cubit.setShowPageNumber,
         ),
         SwitchListTile(
+          title: const Text('自动裁切白边/黑边'),
+          subtitle: const Text('横向模式裁切四边使双页无缝贴合，条漫模式仅裁切左右边'),
+          value: s.cropBorders,
+          onChanged: cubit.setCropBorders,
+        ),
+        SwitchListTile(
           title: const Text('屏幕常亮'),
           subtitle: Text(
             (!kIsWeb && (Platform.isAndroid || Platform.isIOS))

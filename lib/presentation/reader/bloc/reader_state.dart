@@ -3,8 +3,11 @@ import 'dart:ui' show Size;
 import 'package:flutter/widgets.dart' show BoxFit;
 import 'package:equatable/equatable.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
-import 'package:comic_reader/data/local/settings_store.dart' show ScaleType;
+import 'package:comic_reader/data/local/settings_store.dart'
+    show DualPageMode, ScaleType;
 import 'package:comic_reader/data/translation/models/page_translation.dart';
+
+import '../spread_layout_calculator.dart';
 
 enum ReaderStatus { initial, loading, loaded, error }
 
@@ -89,6 +92,13 @@ class ReaderState extends Equatable {
   final bool showTapZones;
   final bool volumeKeyTurn;
 
+  // --- Dual-page spread & border crop ---
+  final DualPageMode dualPageMode;
+  final bool dualPageCoverAlone;
+  final bool cropBorders;
+  final Set<int> widePageIndices;
+  final Size viewportSize;
+
   // --- Manga translation overlay ---
   /// 漫画翻译功能总开关（AppSettings.mangaTranslationEnabled 的镜像）。
   /// 由 ReaderBloc 构造时读一次，决定顶栏是否渲染翻译按钮。
@@ -126,6 +136,11 @@ class ReaderState extends Equatable {
     this.tapZonesInvert = false,
     this.showTapZones = false,
     this.volumeKeyTurn = false,
+    this.dualPageMode = DualPageMode.single,
+    this.dualPageCoverAlone = true,
+    this.cropBorders = false,
+    this.widePageIndices = const <int>{},
+    this.viewportSize = Size.zero,
     this.translationFeatureEnabled = false,
     this.translationEnabled = false,
     this.pageTranslations = const {},
@@ -158,6 +173,11 @@ class ReaderState extends Equatable {
     bool? tapZonesInvert,
     bool? showTapZones,
     bool? volumeKeyTurn,
+    DualPageMode? dualPageMode,
+    bool? dualPageCoverAlone,
+    bool? cropBorders,
+    Set<int>? widePageIndices,
+    Size? viewportSize,
     bool? translationFeatureEnabled,
     bool? translationEnabled,
     Map<int, PageTranslationInfo>? pageTranslations,
@@ -189,11 +209,90 @@ class ReaderState extends Equatable {
       tapZonesInvert: tapZonesInvert ?? this.tapZonesInvert,
       showTapZones: showTapZones ?? this.showTapZones,
       volumeKeyTurn: volumeKeyTurn ?? this.volumeKeyTurn,
+      dualPageMode: dualPageMode ?? this.dualPageMode,
+      dualPageCoverAlone: dualPageCoverAlone ?? this.dualPageCoverAlone,
+      cropBorders: cropBorders ?? this.cropBorders,
+      widePageIndices: widePageIndices ?? this.widePageIndices,
+      viewportSize: viewportSize ?? this.viewportSize,
       translationFeatureEnabled:
           translationFeatureEnabled ?? this.translationFeatureEnabled,
       translationEnabled: translationEnabled ?? this.translationEnabled,
       pageTranslations: pageTranslations ?? this.pageTranslations,
     );
+  }
+
+  int get _effectiveTotalPages =>
+      images.isNotEmpty ? images.length : totalPages;
+
+  /// Whether dual-page spread layout is active for the given [viewport].
+  bool isDualPageActiveFor(Size viewport) =>
+      SpreadLayoutCalculator.isDualPageActive(
+        isHorizontal: layoutMode == LayoutMode.horizontal,
+        mode: dualPageMode,
+        viewportSize: viewport,
+      );
+
+  /// Whether dual-page spread layout is active for the last reported [viewportSize].
+  bool get isDualPageActive => isDualPageActiveFor(viewportSize);
+
+  /// Computes spread slots for the given [viewport].
+  List<SpreadSlot> spreadsFor(Size viewport) =>
+      SpreadLayoutCalculator.computeSpreads(
+        totalPages: _effectiveTotalPages,
+        dualActive: isDualPageActiveFor(viewport),
+        coverAlone: dualPageCoverAlone,
+        widePageIndices: widePageIndices,
+        chapterBoundaries: chapterBoundaries,
+      );
+
+  /// Computes spread slots for the last reported [viewportSize].
+  List<SpreadSlot> get spreads => spreadsFor(viewportSize);
+
+  /// Returns the [SpreadSlot] containing [currentPage] for [viewport], or `null` if empty.
+  SpreadSlot? currentSpreadFor([Size? viewport]) {
+    final list = spreadsFor(viewport ?? viewportSize);
+    if (list.isEmpty) return null;
+    final idx = SpreadLayoutCalculator.spreadIndexForPage(list, currentPage);
+    if (idx < 0 || idx >= list.length) return null;
+    return list[idx];
+  }
+
+  /// Returns the [SpreadSlot] containing [currentPage] for [viewportSize].
+  SpreadSlot? get currentSpread => currentSpreadFor();
+
+  /// Returns the primary page index of the next spread slot, or `null` at the last spread.
+  int? nextSpreadPrimaryPage([Size? viewport]) {
+    final list = spreadsFor(viewport ?? viewportSize);
+    if (list.isEmpty) return null;
+    final idx = SpreadLayoutCalculator.spreadIndexForPage(list, currentPage);
+    if (idx < 0 || idx >= list.length - 1) return null;
+    return list[idx + 1].primaryPage;
+  }
+
+  /// Returns the primary page index of the previous spread slot, or `null` at the first spread.
+  int? previousSpreadPrimaryPage([Size? viewport]) {
+    final list = spreadsFor(viewport ?? viewportSize);
+    if (list.isEmpty) return null;
+    final idx = SpreadLayoutCalculator.spreadIndexForPage(list, currentPage);
+    if (idx <= 0 || idx >= list.length) return null;
+    return list[idx - 1].primaryPage;
+  }
+
+  /// Formats 1-based page indicator text (e.g. `2-3 / 24` for a pair, `1 / 24` for single).
+  String pageIndicatorTextFor([Size? viewport]) {
+    final total = _effectiveTotalPages;
+    if (total <= 0) return '0 / 0';
+    final effectiveViewport = viewport ?? viewportSize;
+    if (isDualPageActiveFor(effectiveViewport)) {
+      final slot = currentSpreadFor(effectiveViewport);
+      if (slot != null && slot.isSpread) {
+        return '${slot.leftPage + 1}-${slot.rightPage! + 1} / $total';
+      }
+      if (slot != null) {
+        return '${slot.leftPage + 1} / $total';
+      }
+    }
+    return '${currentPage + 1} / $total';
   }
 
   /// Check if there's a next chapter available (based on current viewing position)
@@ -250,6 +349,11 @@ class ReaderState extends Equatable {
         tapZonesInvert,
         showTapZones,
         volumeKeyTurn,
+        dualPageMode,
+        dualPageCoverAlone,
+        cropBorders,
+        widePageIndices,
+        viewportSize,
         translationFeatureEnabled,
         translationEnabled,
         pageTranslations,
