@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:extended_image/extended_image.dart';
 
@@ -9,11 +11,14 @@ Widget buildFileImage({
   required String path,
   required BoxFit fit,
   required VoidCallback onFailed,
+  Alignment alignment = Alignment.center,
+  ValueChanged<ui.Image>? onImageLoaded,
   Widget Function(ExtendedImageState state)? onCompleted,
 }) {
   return ExtendedImage.file(
     File(path),
     fit: fit,
+    alignment: alignment,
     loadStateChanged: (state) {
       switch (state.extendedImageLoadState) {
         case LoadState.loading:
@@ -21,6 +26,10 @@ Widget buildFileImage({
             child: CircularProgressIndicator(strokeWidth: 2),
           );
         case LoadState.completed:
+          final resolved = state.extendedImageInfo?.image;
+          if (resolved != null) {
+            onImageLoaded?.call(resolved);
+          }
           if (onCompleted != null) {
             return onCompleted(state);
           }

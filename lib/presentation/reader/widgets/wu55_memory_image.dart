@@ -14,6 +14,7 @@ class Wu55MemoryImage extends StatefulWidget {
   final Alignment alignment;
   final int bookId;
   final int pageNumber;
+  final void Function(ui.Image image, int sliceCount)? onImageDecoded;
 
   const Wu55MemoryImage({
     super.key,
@@ -22,6 +23,7 @@ class Wu55MemoryImage extends StatefulWidget {
     required this.alignment,
     required this.bookId,
     required this.pageNumber,
+    this.onImageDecoded,
   });
 
   @override
@@ -39,18 +41,45 @@ class _Wu55MemoryImageState extends State<Wu55MemoryImage> {
     _decodeImage();
   }
 
+  @override
+  void didUpdateWidget(covariant Wu55MemoryImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.imageBytes, widget.imageBytes)) {
+      _image?.dispose();
+      _image = null;
+      _loading = true;
+      _error = null;
+      _decodeImage();
+    }
+  }
+
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
+
   Future<void> _decodeImage() async {
+    final targetBytes = widget.imageBytes;
     try {
-      final codec = await ui.instantiateImageCodec(widget.imageBytes);
+      final codec = await ui.instantiateImageCodec(targetBytes);
       final frame = await codec.getNextFrame();
-      if (mounted) {
-        setState(() {
-          _image = frame.image;
-          _loading = false;
-        });
+      if (!mounted || !identical(targetBytes, widget.imageBytes)) {
+        frame.image.dispose();
+        return;
       }
+      final sliceCount = Wu55ComicDecoder.getSliceCount(
+        widget.bookId,
+        widget.pageNumber,
+      );
+      setState(() {
+        _image?.dispose();
+        _image = frame.image;
+        _loading = false;
+      });
+      widget.onImageDecoded?.call(frame.image, sliceCount);
     } catch (e) {
-      if (mounted) {
+      if (mounted && identical(targetBytes, widget.imageBytes)) {
         setState(() {
           _error = e.toString();
           _loading = false;
@@ -85,7 +114,11 @@ class _Wu55MemoryImageState extends State<Wu55MemoryImage> {
     final h = image.height.toDouble();
 
     if (sliceCount <= 0) {
-      return RawImage(image: image, fit: widget.fit);
+      return RawImage(
+        image: image,
+        fit: widget.fit,
+        alignment: widget.alignment,
+      );
     }
 
     return FittedBox(

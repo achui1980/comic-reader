@@ -70,7 +70,7 @@ class JmcUnscrambledImage extends StatelessWidget {
 
     if (segments <= 0) {
       // No scrambling needed, render directly
-      return RawImage(image: image, fit: fit);
+      return RawImage(image: image, fit: fit, alignment: alignment);
     }
 
     return FittedBox(
@@ -147,5 +147,34 @@ class JmcUnscramblePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant JmcUnscramblePainter oldDelegate) {
     return oldDelegate.image != image || oldDelegate.segments != segments;
+  }
+}
+
+/// Renders a strip-scrambled [source] (JMC or Wu55) into a freshly unscrambled
+/// [ui.Image] so pixel-level consumers such as `BorderCropDetector` inspect the
+/// true top/bottom/left/right margins instead of shuffled horizontal strips.
+///
+/// Does NOT dispose [source]. The caller owns and must dispose the returned
+/// [ui.Image].
+Future<ui.Image> renderUnscrambledStripImage(
+  ui.Image source, {
+  required int segments,
+}) async {
+  if (segments <= 1) {
+    return source.clone();
+  }
+  final w = source.width.toDouble();
+  final h = source.height.toDouble();
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w, h));
+  JmcUnscramblePainter(image: source, segments: segments).paint(
+    canvas,
+    Size(w, h),
+  );
+  final picture = recorder.endRecording();
+  try {
+    return await picture.toImage(source.width, source.height);
+  } finally {
+    picture.dispose();
   }
 }

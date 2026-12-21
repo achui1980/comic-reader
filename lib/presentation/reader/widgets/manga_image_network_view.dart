@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:extended_image/extended_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -46,7 +48,9 @@ class MangaImageNetworkView extends StatefulWidget {
     this.mangaId,
     this.chapterId,
     this.imageIndex,
+    this.alignment = Alignment.center,
     this.jmcAlignment = Alignment.topCenter,
+    this.onImageLoaded,
   });
 
   final ChapterImage image;
@@ -56,9 +60,11 @@ class MangaImageNetworkView extends StatefulWidget {
   final String? mangaId;
   final String? chapterId;
   final int? imageIndex;
+  final Alignment alignment;
   /// Alignment for JMC unscrambled images within FittedBox. Mirrors
   /// [MangaImage.jmcAlignment] — see that field's doc comment.
   final Alignment jmcAlignment;
+  final ValueChanged<ui.Image>? onImageLoaded;
 
   @override
   State<MangaImageNetworkView> createState() => _MangaImageNetworkViewState();
@@ -158,6 +164,7 @@ class _MangaImageNetworkViewState extends State<MangaImageNetworkView> {
         return ExtendedImage.memory(
           bytes,
           fit: widget.fit,
+          alignment: widget.alignment,
           enableLoadState: true,
           mode: useGesture ? ExtendedImageMode.gesture : ExtendedImageMode.none,
           initGestureConfigHandler:
@@ -166,9 +173,12 @@ class _MangaImageNetworkViewState extends State<MangaImageNetworkView> {
             if (state.extendedImageLoadState != LoadState.completed) {
               return null;
             }
+            final imageInfo = state.extendedImageInfo;
+            if (imageInfo != null) {
+              widget.onImageLoaded?.call(imageInfo.image);
+            }
             // If image needs unscrambling, use custom painter
             if (isJmcScrambled) {
-              final imageInfo = state.extendedImageInfo;
               if (imageInfo != null) {
                 final segs = _calculateSegments(imageInfo.image.width, imageInfo.image.height);
                 debugPrint('[JMC Unscramble] chapterId=${widget.chapterId}, url=${widget.image.url}, imgSize=${imageInfo.image.width}x${imageInfo.image.height}, segments=$segs');

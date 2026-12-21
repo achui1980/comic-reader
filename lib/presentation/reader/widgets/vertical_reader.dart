@@ -10,6 +10,8 @@ import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
+import 'package:comic_reader/presentation/reader/border_crop_detector.dart';
+import 'border_cropped_display.dart';
 import 'manga_image.dart';
 import 'manga_image_loader.dart';
 import 'translation_badge.dart';
@@ -33,6 +35,10 @@ class _VerticalReaderState extends State<VerticalReader> {
 
   /// Real rendered height (in logical pixels) for each page index.
   final Map<int, double> _itemHeights = {};
+
+  /// Effective crop rect resolved per page index so translation overlays match
+  /// cropped manga images pixel-for-pixel.
+  final Map<int, NormalizedCropRect> _pageCrops = {};
 
   /// Tracks which page indices have already been prefetched this session,
   /// to avoid re-issuing the same download on every scroll tick.
@@ -86,6 +92,7 @@ class _VerticalReaderState extends State<VerticalReader> {
       // Chapter switched: clear old chapter height cache & prefetch marks.
       _jumpGeneration++;
       _itemHeights.clear();
+      _pageCrops.clear();
       _prefetchedIndices.clear();
       _lastKnownPage = null;
       _pendingInitialPosition = true;
@@ -440,9 +447,13 @@ class _VerticalReaderState extends State<VerticalReader> {
             buildWhen: (prev, curr) =>
                 prev.isAppendingNext != curr.isAppendingNext ||
                 prev.images != curr.images ||
+                prev.cropBorders != curr.cropBorders ||
                 prev.translationEnabled != curr.translationEnabled ||
                 prev.pageTranslations != curr.pageTranslations,
             builder: (context, state) {
+              final cropAxes = state.cropBorders
+                  ? BorderCropAxes.horizontalOnly
+                  : BorderCropAxes.none;
               return RefreshIndicator(
                 onRefresh: _onRefresh,
                 child: ListView.builder(
@@ -461,6 +472,8 @@ class _VerticalReaderState extends State<VerticalReader> {
                     final info = state.pageTranslations[index] ??
                         PageTranslationInfo.idle;
                     final showTranslation = state.translationEnabled;
+                    final pageCrop =
+                        _pageCrops[index] ?? NormalizedCropRect.full;
                     return _HeightReporter(
                       onHeightChanged: (height) {
                         _itemHeights[index] = height;
@@ -473,10 +486,18 @@ class _VerticalReaderState extends State<VerticalReader> {
                               image: widget.images[index],
                               fit: BoxFit.fitWidth,
                               disableGesture: true,
+                              borderCropAxes: cropAxes,
                               sourceId: state.sourceId,
                               mangaId: state.mangaId,
                               chapterId: state.chapterId,
                               imageIndex: index,
+                              onCropResolved: (rect) {
+                                if (_pageCrops[index] != rect && mounted) {
+                                  setState(() {
+                                    _pageCrops[index] = rect;
+                                  });
+                                }
+                              },
                             ),
                             if (showTranslation &&
                                 info.status == PageTranslationStatus.done &&
@@ -484,10 +505,16 @@ class _VerticalReaderState extends State<VerticalReader> {
                                 info.imageSize != null)
                               Positioned.fill(
                                 child: IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: ReaderTranslationOverlayPainter(
-                                      imageSize: info.imageSize!,
-                                      regions: info.translation!.regions,
+                                  child: BorderCroppedDisplay(
+                                    originalSize: info.imageSize!,
+                                    cropRect: pageCrop,
+                                    axes: cropAxes,
+                                    fit: BoxFit.fitWidth,
+                                    child: CustomPaint(
+                                      painter: ReaderTranslationOverlayPainter(
+                                        imageSize: info.imageSize!,
+                                        regions: info.translation!.regions,
+                                      ),
                                     ),
                                   ),
                                 ),

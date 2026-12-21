@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:extended_image/extended_image.dart';
 
@@ -7,6 +9,8 @@ Widget buildFileImage({
   required String path,
   required BoxFit fit,
   required VoidCallback onFailed,
+  Alignment alignment = Alignment.center,
+  ValueChanged<ui.Image>? onImageLoaded,
   Widget Function(ExtendedImageState state)? onCompleted,
 }) {
   return const Center(
