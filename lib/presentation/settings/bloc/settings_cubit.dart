@@ -132,6 +132,24 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _settingsStore.save(updated);
   }
 
+  Future<void> setDualPageMode(DualPageMode mode) async {
+    final updated = state.settings.copyWith(dualPageMode: mode);
+    emit(state.copyWith(settings: updated));
+    await _settingsStore.save(updated);
+  }
+
+  Future<void> setDualPageCoverAlone(bool enabled) async {
+    final updated = state.settings.copyWith(dualPageCoverAlone: enabled);
+    emit(state.copyWith(settings: updated));
+    await _settingsStore.save(updated);
+  }
+
+  Future<void> setCropBorders(bool enabled) async {
+    final updated = state.settings.copyWith(cropBorders: enabled);
+    emit(state.copyWith(settings: updated));
+    await _settingsStore.save(updated);
+  }
+
   Future<void> toggleSource(String sourceId, bool enabled) async {
     final disabled = Set<String>.from(state.settings.disabledSources);
     if (enabled) {

@@ -1,3 +1,4 @@
+import 'package:equatable/equatable.dart';
 import 'package:comic_reader/app/theme/app_theme.dart';
 import 'package:comic_reader/core/models/source_network_config.dart';
 import 'local_storage.dart';
@@ -14,6 +15,18 @@ enum ScaleType { fitScreen, fitWidth, fitHeight, original }
 /// Discovery screen layout mode.
 enum DiscoveryViewMode { grid, list }
 
+/// Dual-page spread mode in horizontal reader layout.
+enum DualPageMode { single, auto, dual }
+
+DualPageMode _parseDualPageMode(Object? raw) {
+  if (raw is String) {
+    for (final mode in DualPageMode.values) {
+      if (mode.name == raw) return mode;
+    }
+  }
+  return DualPageMode.single;
+}
+
 /// Sentinel used by [AppSettings.copyWith] to distinguish "argument omitted"
 /// from "argument explicitly set to null" for nullable fields (needed so a
 /// caller can clear [AppSettings.downloadDirectory] back to the platform
@@ -22,7 +35,7 @@ enum DiscoveryViewMode { grid, list }
 const _unset = Object();
 
 /// User-configurable settings data class.
-class AppSettings {
+class AppSettings extends Equatable {
   final AppThemeMode themeMode;
   final LayoutMode layoutMode;
   final ReadingDirection readingDirection;
@@ -52,6 +65,12 @@ class AppSettings {
   final List<String> searchHistory;
   /// 按数据源 ID 存储的分源网络与自定义域名配置（默认项不落盘）。
   final Map<String, SourceNetworkConfig> sourceNetworkConfigs;
+  /// 双页跨页拼接模式（仅横向翻页模式生效）。
+  final DualPageMode dualPageMode;
+  /// 双页模式下每章首页（封面）单独成屏。
+  final bool dualPageCoverAlone;
+  /// 自动裁剪页面纯白/纯黑外框白边。
+  final bool cropBorders;
 
   const AppSettings({
     this.themeMode = AppThemeMode.system,
@@ -74,6 +93,9 @@ class AppSettings {
     this.downloadDirectory,
     this.searchHistory = const [],
     this.sourceNetworkConfigs = const {},
+    this.dualPageMode = DualPageMode.single,
+    this.dualPageCoverAlone = true,
+    this.cropBorders = false,
   });
 
   AppSettings copyWith({
@@ -97,6 +119,9 @@ class AppSettings {
     Object? downloadDirectory = _unset,
     List<String>? searchHistory,
     Map<String, SourceNetworkConfig>? sourceNetworkConfigs,
+    DualPageMode? dualPageMode,
+    bool? dualPageCoverAlone,
+    bool? cropBorders,
   }) {
     return AppSettings(
       themeMode: themeMode ?? this.themeMode,
@@ -122,6 +147,9 @@ class AppSettings {
           : downloadDirectory as String?,
       searchHistory: searchHistory ?? this.searchHistory,
       sourceNetworkConfigs: sourceNetworkConfigs ?? this.sourceNetworkConfigs,
+      dualPageMode: dualPageMode ?? this.dualPageMode,
+      dualPageCoverAlone: dualPageCoverAlone ?? this.dualPageCoverAlone,
+      cropBorders: cropBorders ?? this.cropBorders,
     );
   }
 
@@ -149,6 +177,9 @@ class AppSettings {
           for (final entry in sourceNetworkConfigs.entries)
             if (!entry.value.isDefault) entry.key: entry.value.toJson(),
         },
+        'dualPageMode': dualPageMode.name,
+        'dualPageCoverAlone': dualPageCoverAlone,
+        'cropBorders': cropBorders,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) {
@@ -203,8 +234,42 @@ class AppSettings {
       downloadDirectory: json['downloadDirectory'] as String?,
       searchHistory: parsedHistory,
       sourceNetworkConfigs: parsedSourceConfigs,
+      dualPageMode: _parseDualPageMode(json['dualPageMode']),
+      dualPageCoverAlone: json['dualPageCoverAlone'] is bool
+          ? json['dualPageCoverAlone'] as bool
+          : true,
+      cropBorders: json['cropBorders'] is bool
+          ? json['cropBorders'] as bool
+          : false,
     );
   }
+
+  @override
+  List<Object?> get props => [
+        themeMode,
+        layoutMode,
+        readingDirection,
+        autoPageTurn,
+        autoPageTurnInterval,
+        disabledSources,
+        proxyEnabled,
+        proxyAddress,
+        adultUnlocked,
+        keepScreenOn,
+        scaleType,
+        showPageNumber,
+        volumeKeyTurn,
+        tapZonesInvert,
+        showTapZones,
+        discoveryViewMode,
+        mangaTranslationEnabled,
+        downloadDirectory,
+        searchHistory,
+        sourceNetworkConfigs,
+        dualPageMode,
+        dualPageCoverAlone,
+        cropBorders,
+      ];
 }
 
 /// Manages user preferences persistence.
