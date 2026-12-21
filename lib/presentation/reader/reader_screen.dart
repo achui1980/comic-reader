@@ -15,6 +15,7 @@ import 'package:comic_reader/presentation/common/cloudflare_dialog.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
+import 'package:comic_reader/presentation/reader/spread_layout_calculator.dart';
 import 'widgets/horizontal_reader.dart';
 import 'widgets/vertical_reader.dart';
 import 'widgets/reader_controls.dart';
@@ -48,6 +49,21 @@ class ReaderScreen extends StatefulWidget {
   State<ReaderScreen> createState() => _ReaderScreenState();
 }
 
+/// Resolves the effective viewport size for dual-page spread calculations,
+/// preferring [ReaderState.viewportSize] when reported and falling back to [MediaQuery].
+Size resolveReaderViewportSize(BuildContext context, ReaderState state) {
+  if (state.viewportSize != Size.zero) {
+    return state.viewportSize;
+  }
+  return MediaQuery.maybeSizeOf(context) ?? Size.zero;
+}
+
+/// Formats the 1-based reader page label (e.g. `2-3 / 20` on an active paired spread,
+/// `1 / 20` on a single-page slot or single-page mode).
+String formatReaderPageLabel(ReaderState state, {Size? viewportSize}) {
+  return state.pageIndicatorTextFor(viewportSize);
+}
+
 /// Handles keyboard shortcuts and mobile volume-key page turning for the reader.
 @visibleForTesting
 KeyEventResult handleReaderKeyEvent({
@@ -61,6 +77,7 @@ KeyEventResult handleReaderKeyEvent({
     return KeyEventResult.ignored;
   }
 
+  final viewportSize = resolveReaderViewportSize(context, state);
   final key = event.logicalKey;
 
   // Mobile volume key page turning
@@ -71,7 +88,7 @@ KeyEventResult handleReaderKeyEvent({
     }
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       final delta = key == LogicalKeyboardKey.audioVolumeDown ? 1 : -1;
-      _turnPageOrChapter(bloc, state, delta);
+      _turnPageOrChapter(bloc, state, delta, viewportSize: viewportSize);
     }
     // Consume KeyUpEvent as well when volumeKeyTurn is enabled so the system
     // volume HUD / sound is suppressed.
@@ -122,16 +139,49 @@ KeyEventResult handleReaderKeyEvent({
     return KeyEventResult.ignored;
   }
 
-  return _turnPageOrChapter(bloc, state, delta);
+  return _turnPageOrChapter(bloc, state, delta, viewportSize: viewportSize);
 }
 
 KeyEventResult _turnPageOrChapter(
   ReaderBloc bloc,
   ReaderState state,
-  int delta,
-) {
+  int delta, {
+  required Size viewportSize,
+}) {
   if (state.status != ReaderStatus.loaded || state.images.isEmpty) {
     return KeyEventResult.ignored;
+  }
+
+  if (state.isDualPageActiveFor(viewportSize)) {
+    final spreads = state.spreadsFor(viewportSize);
+    final currentSpreadIdx = SpreadLayoutCalculator.spreadIndexForPage(
+      spreads,
+      state.currentPage,
+    );
+    if (delta > 0) {
+      if (currentSpreadIdx >= 0 && currentSpreadIdx + 1 < spreads.length) {
+        final nextPage = spreads[currentSpreadIdx + 1].primaryPage;
+        bloc.add(SeekToPage(nextPage));
+        bloc.add(PageChanged(nextPage));
+        return KeyEventResult.handled;
+      }
+      if (state.hasNextChapter) {
+        bloc.add(const LoadNextChapter());
+      }
+      return KeyEventResult.handled;
+    }
+    if (delta < 0) {
+      if (currentSpreadIdx - 1 >= 0 && currentSpreadIdx - 1 < spreads.length) {
+        final prevPage = spreads[currentSpreadIdx - 1].primaryPage;
+        bloc.add(SeekToPage(prevPage));
+        bloc.add(PageChanged(prevPage));
+        return KeyEventResult.handled;
+      }
+      if (state.hasPreviousChapter) {
+        bloc.add(const LoadPreviousChapter());
+      }
+      return KeyEventResult.handled;
+    }
   }
 
   final target = state.currentPage + delta;
@@ -400,7 +450,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
-            '${state.currentPage + 1} / ${state.totalPages}',
+            formatReaderPageLabel(
+              state,
+              viewportSize: resolveReaderViewportSize(context, state),
+            ),
             style: const TextStyle(
               color: Colors.white70,
               fontSize: 12,

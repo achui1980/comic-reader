@@ -3,10 +3,14 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:get_it/get_it.dart';
 import 'package:comic_reader/app/router/routes.dart';
+import 'package:comic_reader/data/local/settings_store.dart' show DualPageMode;
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
+import 'package:comic_reader/presentation/reader/reader_screen.dart'
+    show formatReaderPageLabel, resolveReaderViewportSize;
+import 'package:comic_reader/presentation/reader/spread_layout_calculator.dart';
 
 /// Transparent overlay with reader controls.
 /// Shows a top bar (back button, title) and bottom bar (page slider, chapter nav).
@@ -31,13 +35,7 @@ class ReaderControls extends StatelessWidget {
             ),
             const Spacer(),
             // Bottom bar
-            _BottomBar(
-              currentPage: state.currentPage,
-              totalPages: state.totalPages,
-              hasPrevious: state.hasPreviousChapter,
-              hasNext: state.hasNextChapter,
-              layoutMode: state.layoutMode,
-            ),
+            _BottomBar(state: state),
           ],
         );
       },
@@ -139,24 +137,59 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-class _BottomBar extends StatelessWidget {
-  final int currentPage;
-  final int totalPages;
-  final bool hasPrevious;
-  final bool hasNext;
-  final LayoutMode layoutMode;
+class _BottomBar extends StatefulWidget {
+  final ReaderState state;
 
-  const _BottomBar({
-    required this.currentPage,
-    required this.totalPages,
-    required this.hasPrevious,
-    required this.hasNext,
-    required this.layoutMode,
-  });
+  const _BottomBar({required this.state});
+
+  @override
+  State<_BottomBar> createState() => _BottomBarState();
+}
+
+class _BottomBarState extends State<_BottomBar> {
+  double? _dragValue;
+  int? _lastDispatchedSeekPage;
+
+  int get _effectiveTotalPages => widget.state.images.isNotEmpty
+      ? widget.state.images.length
+      : widget.state.totalPages;
+
+  int _resolveSeekTarget(ReaderState state, Size viewportSize, double rawValue) {
+    final total = _effectiveTotalPages;
+    if (total <= 0) return 0;
+    final rawPage = rawValue.round().clamp(0, total - 1);
+    if (!state.isDualPageActiveFor(viewportSize)) {
+      return rawPage;
+    }
+    final spreads = state.spreadsFor(viewportSize);
+    if (spreads.isEmpty) return rawPage;
+    final idx = SpreadLayoutCalculator.spreadIndexForPage(spreads, rawPage);
+    if (idx < 0 || idx >= spreads.length) return rawPage;
+    return spreads[idx].primaryPage;
+  }
+
+  void _showDisplaySettingsSheet(BuildContext context, ReaderBloc bloc) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1C1C1E),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => BlocProvider<ReaderBloc>.value(
+        value: bloc,
+        child: const _ReaderDisplaySettingsSheet(),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final state = widget.state;
     final bloc = context.read<ReaderBloc>();
+    final viewportSize = resolveReaderViewportSize(context, state);
+    final totalPages = _effectiveTotalPages;
+    final maxPageIndex = (totalPages - 1).toDouble();
+
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -174,18 +207,27 @@ class _BottomBar extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Page indicator + layout toggle
+          // Page indicator + quick display settings + layout toggle
           Row(
             children: [
               Text(
-                '${currentPage + 1} / $totalPages',
+                formatReaderPageLabel(state, viewportSize: viewportSize),
                 style: const TextStyle(color: Colors.white70, fontSize: 13),
               ),
               const Spacer(),
+              IconButton(
+                icon: const Icon(
+                  Icons.tune_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+                onPressed: () => _showDisplaySettingsSheet(context, bloc),
+                tooltip: '显示与双页设置',
+              ),
               // Layout toggle button
               IconButton(
                 icon: Icon(
-                  layoutMode == LayoutMode.horizontal
+                  state.layoutMode == LayoutMode.horizontal
                       ? Icons.view_day_outlined
                       : Icons.view_carousel_outlined,
                   color: Colors.white,
@@ -194,13 +236,14 @@ class _BottomBar extends StatelessWidget {
                 onPressed: () {
                   bloc.add(
                     ChangeLayoutMode(
-                      layoutMode == LayoutMode.horizontal
+                      state.layoutMode == LayoutMode.horizontal
                           ? LayoutMode.vertical
                           : LayoutMode.horizontal,
                     ),
                   );
                 },
-                tooltip: layoutMode == LayoutMode.horizontal ? '切换竖向' : '切换横向',
+                tooltip:
+                    state.layoutMode == LayoutMode.horizontal ? '切换竖向' : '切换横向',
               ),
             ],
           ),
@@ -216,11 +259,43 @@ class _BottomBar extends StatelessWidget {
                 thumbColor: Colors.white,
               ),
               child: Slider(
-                value: currentPage.toDouble(),
+                value: (_dragValue ?? state.currentPage.toDouble())
+                    .clamp(0.0, maxPageIndex),
                 min: 0,
-                max: (totalPages - 1).toDouble(),
+                max: maxPageIndex,
+                onChangeStart: (value) {
+                  setState(() {
+                    _dragValue = value;
+                    _lastDispatchedSeekPage = state.currentPage;
+                  });
+                },
                 onChanged: (value) {
-                  bloc.add(SeekToPage(value.round()));
+                  final target =
+                      _resolveSeekTarget(state, viewportSize, value);
+                  if (_dragValue != null) {
+                    setState(() {
+                      _dragValue = value;
+                    });
+                    if (target != _lastDispatchedSeekPage) {
+                      _lastDispatchedSeekPage = target;
+                      bloc.add(SeekToPage(target));
+                    }
+                  } else {
+                    bloc.add(SeekToPage(target));
+                  }
+                },
+                onChangeEnd: (value) {
+                  final target =
+                      _resolveSeekTarget(state, viewportSize, value);
+                  final shouldDispatch = target != _lastDispatchedSeekPage &&
+                      target != state.currentPage;
+                  setState(() {
+                    _dragValue = null;
+                    _lastDispatchedSeekPage = null;
+                  });
+                  if (shouldDispatch) {
+                    bloc.add(SeekToPage(target));
+                  }
                 },
               ),
             ),
@@ -229,7 +304,7 @@ class _BottomBar extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               TextButton.icon(
-                onPressed: hasPrevious
+                onPressed: state.hasPreviousChapter
                     ? () => bloc.add(const LoadPreviousChapter())
                     : null,
                 icon: const Icon(Icons.skip_previous, size: 18),
@@ -237,7 +312,7 @@ class _BottomBar extends StatelessWidget {
                 style: TextButton.styleFrom(foregroundColor: Colors.white),
               ),
               TextButton.icon(
-                onPressed: hasNext
+                onPressed: state.hasNextChapter
                     ? () => bloc.add(const LoadNextChapter())
                     : null,
                 icon: const Icon(Icons.skip_next, size: 18),
@@ -247,6 +322,123 @@ class _BottomBar extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReaderDisplaySettingsSheet extends StatelessWidget {
+  const _ReaderDisplaySettingsSheet();
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: ThemeData.dark(useMaterial3: true),
+      child: SafeArea(
+        child: BlocBuilder<ReaderBloc, ReaderState>(
+          builder: (context, state) {
+            final bloc = context.read<ReaderBloc>();
+            final isHorizontal = state.layoutMode == LayoutMode.horizontal;
+
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.white24,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '显示与双页设置',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    '双页并排',
+                    style: TextStyle(
+                      color: isHorizontal ? Colors.white : Colors.white54,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    isHorizontal
+                        ? '宽屏或平板阅读时可将相邻两页左右无缝拼合'
+                        : '仅横向翻页模式生效（当前为竖向条漫模式）',
+                    style: const TextStyle(
+                      color: Colors.white60,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<DualPageMode>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: DualPageMode.single,
+                          label: Text('单页'),
+                        ),
+                        ButtonSegment(
+                          value: DualPageMode.auto,
+                          label: Text('自动宽屏'),
+                        ),
+                        ButtonSegment(
+                          value: DualPageMode.dual,
+                          label: Text('双页'),
+                        ),
+                      ],
+                      selected: {state.dualPageMode},
+                      onSelectionChanged: isHorizontal
+                          ? (selection) => bloc.add(
+                                ChangeDualPageMode(selection.first),
+                              )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('首页封面单独显示'),
+                    subtitle: const Text(
+                      '双页错页时关闭即可一键修正奇偶配对',
+                      style: TextStyle(fontSize: 12, color: Colors.white60),
+                    ),
+                    value: state.dualPageCoverAlone,
+                    onChanged: isHorizontal
+                        ? (_) => bloc.add(const ToggleDualPageCoverAlone())
+                        : null,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('自动裁切白边/黑边'),
+                    subtitle: const Text(
+                      '横向四边贴合中缝，条漫仅裁左右边',
+                      style: TextStyle(fontSize: 12, color: Colors.white60),
+                    ),
+                    value: state.cropBorders,
+                    onChanged: (_) => bloc.add(const ToggleCropBorders()),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }

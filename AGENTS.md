@@ -58,6 +58,7 @@
 | Domain entities | `lib/domain/entities/` (`manga.dart`, `chapter.dart`, `plugin_info.dart`; re-exported via `entities.dart`) |
 | Routing | `lib/app/router/app_router.dart`, `lib/app/router/routes.dart` |
 | Local persistence | `lib/data/local/local_storage_io.dart` (native), `local_storage_web.dart` (web) |
+| Reader dual-page & border crop | `lib/presentation/reader/spread_layout_calculator.dart`, `lib/presentation/reader/border_crop_detector.dart` |
 | Web CORS proxy + TLS impersonation | `tools/cors_proxy.js`, `tools/run_web.sh` |
 | State management | `flutter_bloc` Cubits under `lib/presentation/**/bloc/` |
 

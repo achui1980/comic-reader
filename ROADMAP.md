@@ -155,7 +155,7 @@
 |---|---|---|---|
 | 待办 | 🔴 | 无 i18n，UI 全硬编码中文 | 遍布 `presentation/` |
 | 已完成 | ✅ | 数据源离线单测全覆盖（38/38 源均具备 `prepare*/parse*` 离线单测） | `test/data/sources/` |
-| 待办 | 🟡 | `splitWidePages` / `cropBorders` 字段保留但渲染层尚未实现（设置 UI 已隐藏死开关） | `settings_store.dart:29,31` |
+| 已完成 | ✅ | 智能双页并排（单页/自动宽屏/强制双页、封面单独成屏、宽图独占、中缝贴合、跨页键控与页码范围）与零重编码自动裁切白边/黑边（`cropBorders` 渲染层全链路落地） | `spread_layout_calculator.dart` / `border_crop_detector.dart` / `horizontal_reader.dart` / `reader_controls.dart` |
 | 待办 | 🟡 | 新一轮近千行 UI/Bloc 文件待拆分 | `detail_screen` / `home_screen` / `search_screen` / `reader_bloc` / `chapter_cache_service` |
 | 已完成 | ✅ | 敏感数据迁移 `SecureStore`、首轮上帝文件拆分、阅读预取统一、`BackupService` 键完备性门禁、JSON 原子写、章节分页保留与断点续拉、PR/Push CI 硬门禁 | 见上方 `[x]` 项及 `.github/workflows/ci.yml` |
 | 已完成 | ✅ | 通用多域名回退 + 分源网络策略 + 全源连通性巡检脚本（`MangaSource` 候选域名自动轮换、`SourceNetworkRouter` 原生/Web 分源代理与自定义主域名设置、`tools/manual_checks/check_all_sources.dart`） | `source_network_router.dart` / `fetch_pipeline.dart` / `source_network_dialog.dart` / `tools/manual_checks/check_all_sources.dart` |
