@@ -10,6 +10,7 @@ import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/core/utils/responsive.dart';
 import 'package:comic_reader/presentation/common/manga_card.dart';
 import 'package:comic_reader/presentation/common/login_dialog.dart';
+import 'package:comic_reader/presentation/common/source_picker_sheet.dart';
 import 'package:comic_reader/app/router/routes.dart';
 import 'package:comic_reader/presentation/common/cloudflare_dialog.dart';
 import 'bloc/discovery_cubit.dart';
@@ -126,56 +127,35 @@ class _DiscoveryView extends StatelessWidget {
     );
   }
 
-  void _showSourcePicker(
+  Future<void> _showSourcePicker(
     BuildContext context,
     SourceRegistry registry,
     DiscoveryCubit cubit,
-  ) {
-    final sources = registry.enabled;
-    showModalBottomSheet(
+  ) async {
+    final picked = await showSourcePickerSheet(
       context: context,
-      builder: (ctx) => ListView.builder(
-        shrinkWrap: true,
-        itemCount: sources.length,
-        itemBuilder: (ctx, i) => ListTile(
-          title: Text(sources[i].name),
-          subtitle: Text(sources[i].description ?? ''),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (sources[i].needsProxy)
-                const Padding(
-                  padding: EdgeInsets.only(right: 4),
-                  child: Icon(Icons.vpn_lock, color: Colors.blue, size: 18),
-                ),
-              if (sources[i].requiresLogin && !sources[i].isAuthenticated)
-                const Icon(Icons.login, color: Colors.orange, size: 18),
-            ],
-          ),
-          onTap: () async {
-            Navigator.pop(ctx);
-            // If source requires login and is not authenticated, try auto-login
-            if (sources[i].requiresLogin && !sources[i].isAuthenticated) {
-              final result = await tryAutoLogin(sources[i]);
-              if (!result) {
-                // Auto-login failed, show manual dialog
-                if (!context.mounted) return;
-                final manual = await showLoginDialog(context, sources[i]);
-                if (manual != true) return;
-              }
-            } else if (sources[i].isAuthenticated &&
-                sources[i].needsSessionRefresh) {
-              // Already authenticated but the token is nearing expiry:
-              // proactively refresh silently. A failed refresh just falls
-              // through to the normal lazy isAuthenticated check on the
-              // next real API call, per design spec §3.3.
-              await tryRefreshSession(sources[i]);
-            }
-            cubit.changeSource(sources[i].id);
-          },
-        ),
-      ),
+      sources: registry.enabled,
+      selectedSourceId: cubit.state.sourceId,
     );
+    if (picked == null) return;
+
+    // If source requires login and is not authenticated, try auto-login
+    if (picked.requiresLogin && !picked.isAuthenticated) {
+      final result = await tryAutoLogin(picked);
+      if (!result) {
+        // Auto-login failed, show manual dialog
+        if (!context.mounted) return;
+        final manual = await showLoginDialog(context, picked);
+        if (manual != true) return;
+      }
+    } else if (picked.isAuthenticated && picked.needsSessionRefresh) {
+      // Already authenticated but the token is nearing expiry:
+      // proactively refresh silently. A failed refresh just falls
+      // through to the normal lazy isAuthenticated check on the
+      // next real API call, per design spec §3.3.
+      await tryRefreshSession(picked);
+    }
+    cubit.changeSource(picked.id);
   }
 
   void _showFilterPicker(

@@ -329,4 +329,40 @@ void main() {
     expect(find.text('按作品聚合'), findsOneWidget);
     expect(find.text('1 条'), findsNWidgets(2));
   });
+
+  testWidgets('单源搜索模式下再次打开漫画源选择器时直接定位到当前选中的漫画源', (tester) async {
+    for (var i = 0; i < 30; i++) {
+      registry.register(_FakeSource('s$i', '搜索源 $i'));
+    }
+
+    await tester.pumpWidget(buildApp());
+    await tester.pumpAndSettle();
+
+    // 首次打开选择器并滚到底部选择「搜索源 22」
+    await tester.tap(find.text('搜索源 0'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('搜索源 22'),
+      300,
+      scrollable: find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(find.text('搜索源 22'));
+    await tester.pumpAndSettle();
+
+    // 再次点击当前漫画源，弹窗应直接定位到「搜索源 22」，无需从头滚动
+    await tester.tap(find.text('搜索源 22'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('搜索源 0'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('搜索源 22'),
+      ),
+      findsOneWidget,
+    );
+  });
 }

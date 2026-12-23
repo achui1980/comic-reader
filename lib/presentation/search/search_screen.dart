@@ -3,6 +3,7 @@ import 'package:comic_reader/data/local/settings_store.dart';
 import 'package:comic_reader/data/local/work_group_store.dart';
 import 'package:comic_reader/data/sources/source_registry.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
+import 'package:comic_reader/presentation/common/source_picker_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:get_it/get_it.dart';
@@ -70,23 +71,17 @@ class _SearchViewState extends State<_SearchView> {
     context.read<SearchCubit>().clearSearch();
   }
 
-  void _showSourcePicker(BuildContext context, SearchCubit cubit) {
-    final sources = cubit.registry.enabled;
-    showModalBottomSheet(
+  Future<void> _showSourcePicker(
+    BuildContext context,
+    SearchCubit cubit,
+  ) async {
+    final picked = await showSourcePickerSheet(
       context: context,
-      builder: (ctx) => ListView.builder(
-        shrinkWrap: true,
-        itemCount: sources.length,
-        itemBuilder: (ctx, i) => ListTile(
-          title: Text(sources[i].name),
-          subtitle: Text(sources[i].description ?? ''),
-          onTap: () {
-            Navigator.pop(ctx);
-            cubit.changeSource(sources[i].id);
-          },
-        ),
-      ),
+      sources: cubit.registry.enabled,
+      selectedSourceId: cubit.state.sourceId,
     );
+    if (picked == null) return;
+    cubit.changeSource(picked.id);
   }
 
   @override
