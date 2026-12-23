@@ -156,6 +156,21 @@ class JComic extends MangaSource {
 
   // --- Private Helpers ---
 
+  /// Use the working CDN without the page's short-lived fallback signature.
+  /// New pages use img.jcomic.net and data-src for lazy-loaded images, but
+  /// some primary CDN paths return 404 while images.jcomic.net serves them.
+  String _parseImageUrl(dynamic element) {
+    final String lazySrc = element?.attributes['data-src'] ?? '';
+    final String src = lazySrc.trim().isNotEmpty
+        ? lazySrc.trim()
+        : (element?.attributes['src'] ?? '').trim();
+    final uri = Uri.tryParse(src);
+    if (uri?.host == 'img.jcomic.net') {
+      return uri!.replace(host: 'images.jcomic.net').toString();
+    }
+    return src;
+  }
+
   /// Shared parser for listing items (used by both discovery and search).
   /// Parses `<div class="row col-lg-4 col-md-6 col-xs-12">` blocks.
   List<MangaSummary> _parseListingItems(String htmlStr) {
@@ -185,7 +200,7 @@ class JComic extends MangaSource {
 
       // Cover image
       final imgEl = card.querySelector('img.img-responsive');
-      final coverUrl = imgEl?.attributes['src'] ?? '';
+      final coverUrl = _parseImageUrl(imgEl);
 
       // Title — strip trailing " (N)" image count
       final titleEl = card.querySelector('.comic-title');
@@ -310,7 +325,7 @@ class JComic extends MangaSource {
 
     // Cover
     final coverEl = document.querySelector('img.img-responsive');
-    final coverUrl = coverEl?.attributes['src'] ?? '';
+    final coverUrl = _parseImageUrl(coverEl);
 
     // Author
     final authorEl = document.querySelector('a[href^="/author/"] button') ??
@@ -392,7 +407,7 @@ class JComic extends MangaSource {
 
     // Cover — first comic image
     final coverEl = document.querySelector('img.img-responsive.comic-thumb');
-    final coverUrl = coverEl?.attributes['src'] ?? '';
+    final coverUrl = _parseImageUrl(coverEl);
 
     // Author
     final authorEl = document.querySelector('a[href^="/author/"] button') ??
@@ -472,9 +487,9 @@ class JComic extends MangaSource {
     // Extract all comic images from the page
     final imgEls = document.querySelectorAll('img.img-responsive.comic-thumb');
     for (final el in imgEls) {
-      final src = el.attributes['src'] ?? '';
-      // Filter: only S3 image URLs (images.jcomic.net), skip covers/thumbnails
-      if (src.contains('images.jcomic.net')) {
+      final src = _parseImageUrl(el);
+      // Only accept the image CDN, not ads or URLs containing its name.
+      if (Uri.tryParse(src)?.host == 'images.jcomic.net') {
         images.add(ChapterImage(
           url: src,
           headers: _imageHeaders,

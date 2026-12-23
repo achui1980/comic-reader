@@ -50,6 +50,22 @@ void main() {
   });
 
   group('JComic discovery', () {
+    test('parseDiscovery uses stable image CDN for failing primary covers', () {
+      const html = '''
+        <div class="col-lg-4 col-md-6 col-xs-12">
+          <a href="/eps/AREAO"><img class="img-responsive"
+            src="https://img.jcomic.net/6b1abae0229b552d785ceb31/1/001_ComfyUI_00203_.jpg"
+            onerror="this.src='https://images.jcomic.net/6b1abae0229b552d785ceb31/1/001_ComfyUI_00203_.jpg?X-Amz-Expires=60';" /></a>
+          <div class="comic-title">測試作品</div>
+        </div>
+      ''';
+
+      expect(source.parseDiscovery(html).single.coverUrl,
+          'https://images.jcomic.net/6b1abae0229b552d785ceb31/1/001_ComfyUI_00203_.jpg');
+      expect(source.parseSearch(html).single.coverUrl,
+          'https://images.jcomic.net/6b1abae0229b552d785ceb31/1/001_ComfyUI_00203_.jpg');
+    });
+
     test('prepareDiscoveryFetch uses default category on page 1', () {
       final config = source.prepareDiscoveryFetch(1, const {});
       expect(
@@ -170,6 +186,25 @@ void main() {
   });
 
   group('JComic manga info & chapter list', () {
+    test('parseMangaInfo normalizes multi-chapter covers', () {
+      const html = '''
+        <div class="comic-title">測試作品</div>
+        <img class="img-responsive" src="https://img.jcomic.net/book/1/封面.png" />
+      ''';
+      expect(source.parseMangaInfo(html, 'AREAO').coverUrl,
+          'https://images.jcomic.net/book/1/%E5%B0%81%E9%9D%A2.png');
+    });
+
+    test('parseMangaInfo uses lazy image as single-chapter cover', () {
+      const html = '''
+        <h1>測試作品</h1>
+        <img class="img-responsive comic-thumb lazy-page" src="/placeholder.gif"
+          data-src="https://img.jcomic.net/book/1/001.jpg" />
+      ''';
+      expect(source.parseMangaInfo(html, '__single__AREAO').coverUrl,
+          'https://images.jcomic.net/book/1/001.jpg');
+    });
+
     test('prepareMangaInfoFetch routes multi-chapter to /eps/ and single to /page/', () {
       final multi = source.prepareMangaInfoFetch('series-alpha');
       expect(multi.url, 'https://jcomic.net/eps/series-alpha');
@@ -241,6 +276,30 @@ void main() {
   });
 
   group('JComic chapter content', () {
+    test('parseChapter includes primary and lazy images in page order', () {
+      const html = '''
+        <h1>測試作品 (3)</h1>
+        <img class="img-responsive comic-thumb jcomic-img"
+          src="https://img.jcomic.net/book/1/001.jpg" />
+        <img class="img-responsive comic-thumb jcomic-img lazy-page"
+          data-src="https://img.jcomic.net/book/1/002.jpg"
+          data-fallback="https://images.jcomic.net/book/1/002.jpg?X-Amz-Expires=60" />
+        <img class="img-responsive comic-thumb lazy-page" src="/placeholder.gif"
+          data-src="https://images.jcomic.net/book/1/003.jpg?X-Amz-Signature=old" />
+        <img class="img-responsive comic-thumb" src="https://images.jcomic.net.evil.test/ad.jpg" />
+        <img class="img-responsive comic-thumb" src="https://other.test/images.jcomic.net/ad.jpg" />
+      ''';
+
+      final result = source.parseChapter(html, 'AREAO', '1', 1);
+      expect(result.chapter.images.map((image) => image.url), [
+        'https://images.jcomic.net/book/1/001.jpg',
+        'https://images.jcomic.net/book/1/002.jpg',
+        'https://images.jcomic.net/book/1/003.jpg?X-Amz-Signature=old',
+      ]);
+      expect(result.chapter.images.first.headers?['Cookie'],
+          'jcomic_access=verified_user');
+    });
+
     test('prepareChapterFetch and getChapterWebUrl handle multi and single IDs', () {
       final multiCfg = source.prepareChapterFetch('series-alpha', '3', 1);
       expect(multiCfg.url, 'https://jcomic.net/page/series-alpha/3');
