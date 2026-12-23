@@ -346,4 +346,56 @@ void main() {
       );
     });
   });
+
+  group('SpreadLayoutCalculator tall webtoon strip detection', () {
+    test('isTallStripAspectRatio identifies tall webtoon slices (height/width >= 1.85)', () {
+      expect(SpreadLayoutCalculator.isTallStripAspectRatio(800, 1200), isFalse); // 1.50 page manga
+      expect(SpreadLayoutCalculator.isTallStripAspectRatio(720, 1331), isFalse); // ~1.848
+      expect(SpreadLayoutCalculator.isTallStripAspectRatio(720, 1332), isTrue);  // 1.85 exact
+      expect(SpreadLayoutCalculator.isTallStripAspectRatio(720, 1600), isTrue);  // 2.22 webtoon strip
+      expect(SpreadLayoutCalculator.isTallStripAspectRatio(0, 1600), isFalse);
+      expect(SpreadLayoutCalculator.isTallStripAspectRatio(720, 0), isFalse);
+    });
+
+    test('isStripChapter requires >=2 measured pages and >=50% tall strips', () {
+      expect(
+        SpreadLayoutCalculator.isStripChapter(measuredPageCount: 1, tallPageCount: 1),
+        isFalse,
+      );
+      expect(
+        SpreadLayoutCalculator.isStripChapter(measuredPageCount: 4, tallPageCount: 1),
+        isFalse,
+      );
+      expect(
+        SpreadLayoutCalculator.isStripChapter(measuredPageCount: 2, tallPageCount: 2),
+        isTrue,
+      );
+      expect(
+        SpreadLayoutCalculator.isStripChapter(measuredPageCount: 4, tallPageCount: 2),
+        isTrue,
+      );
+    });
+
+    test('isDualPageActive suppresses DualPageMode.auto on strip chapters while honoring DualPageMode.dual', () {
+      const wideLandscape = Size(1280, 800);
+      expect(
+        SpreadLayoutCalculator.isDualPageActive(
+          isHorizontal: true,
+          mode: DualPageMode.auto,
+          viewportSize: wideLandscape,
+          isStripChapter: true,
+        ),
+        isFalse,
+      );
+      expect(
+        SpreadLayoutCalculator.isDualPageActive(
+          isHorizontal: true,
+          mode: DualPageMode.dual,
+          viewportSize: wideLandscape,
+          isStripChapter: true,
+        ),
+        isTrue,
+      );
+    });
+  });
 }

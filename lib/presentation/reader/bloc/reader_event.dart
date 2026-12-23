@@ -3,6 +3,7 @@ import 'dart:ui' show Size;
 import 'package:equatable/equatable.dart';
 import 'package:comic_reader/data/local/settings_store.dart' show DualPageMode;
 import 'package:comic_reader/domain/entities/entities.dart';
+import '../webtoon_strip_detector.dart';
 import 'reader_state.dart';
 
 abstract class ReaderEvent extends Equatable {
@@ -87,13 +88,14 @@ class LoadPreviousChapter extends ReaderEvent {
   const LoadPreviousChapter();
 }
 
-/// Seek to a specific page (from slider)
+/// Seek to a specific page (from slider or keyboard/volume step)
 class SeekToPage extends ReaderEvent {
   final int page;
-  const SeekToPage(this.page);
+  final bool animate;
+  const SeekToPage(this.page, {this.animate = false});
 
   @override
-  List<Object?> get props => [page];
+  List<Object?> get props => [page, animate];
 }
 
 /// Clears a pending [ReaderState.seekPage] once the active reader widget has
@@ -211,21 +213,35 @@ class ToggleCropBorders extends ReaderEvent {
   const ToggleCropBorders();
 }
 
-/// Reports the decoded pixel dimensions of [pageIndex] so [ReaderBloc] can
-/// classify wide/landscape pages (`width / height > 1.15`).
+/// Reports the decoded pixel dimensions (and optional top/bottom seam
+/// [edgeSignature]) of [pageIndex] so [ReaderBloc] can classify wide pages and
+/// horizontally sliced webtoon strip chapters.
 class ReportPageImageSize extends ReaderEvent {
   final int pageIndex;
   final double width;
   final double height;
+  final PageEdgeSignature? edgeSignature;
 
   const ReportPageImageSize({
     required this.pageIndex,
     required this.width,
     required this.height,
+    this.edgeSignature,
   });
 
   @override
-  List<Object?> get props => [pageIndex, width, height];
+  List<Object?> get props => [pageIndex, width, height, edgeSignature];
+}
+
+/// Clears the one-shot [ReaderState.stripAutoSwitchedNotice] banner flag.
+class ClearStripAutoSwitchNotice extends ReaderEvent {
+  const ClearStripAutoSwitchNotice();
+}
+
+/// Clears per-manga reader overrides for the current manga and restores global
+/// defaults from `SettingsStore`.
+class ResetMangaReaderPrefs extends ReaderEvent {
+  const ResetMangaReaderPrefs();
 }
 
 /// Reports the current reader viewport size so [ReaderBloc] can evaluate

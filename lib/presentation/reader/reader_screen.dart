@@ -8,6 +8,7 @@ import 'package:get_it/get_it.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/domain/repositories/manga_repository.dart';
+import 'package:comic_reader/data/local/manga_reader_prefs_store.dart';
 import 'package:comic_reader/data/local/reading_history_store.dart';
 import 'package:comic_reader/data/local/settings_store.dart' show SettingsStore;
 import 'package:comic_reader/data/sources/source_registry.dart';
@@ -161,7 +162,7 @@ KeyEventResult _turnPageOrChapter(
     if (delta > 0) {
       if (currentSpreadIdx >= 0 && currentSpreadIdx + 1 < spreads.length) {
         final nextPage = spreads[currentSpreadIdx + 1].primaryPage;
-        bloc.add(SeekToPage(nextPage));
+        bloc.add(SeekToPage(nextPage, animate: true));
         bloc.add(PageChanged(nextPage));
         return KeyEventResult.handled;
       }
@@ -173,7 +174,7 @@ KeyEventResult _turnPageOrChapter(
     if (delta < 0) {
       if (currentSpreadIdx - 1 >= 0 && currentSpreadIdx - 1 < spreads.length) {
         final prevPage = spreads[currentSpreadIdx - 1].primaryPage;
-        bloc.add(SeekToPage(prevPage));
+        bloc.add(SeekToPage(prevPage, animate: true));
         bloc.add(PageChanged(prevPage));
         return KeyEventResult.handled;
       }
@@ -186,7 +187,7 @@ KeyEventResult _turnPageOrChapter(
 
   final target = state.currentPage + delta;
   if (target >= 0 && target < state.images.length) {
-    bloc.add(SeekToPage(target));
+    bloc.add(SeekToPage(target, animate: true));
     bloc.add(PageChanged(target));
     return KeyEventResult.handled;
   }
@@ -220,6 +221,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
         repository: GetIt.instance<MangaRepository>(),
         readingHistoryStore: GetIt.instance<ReadingHistoryStore>(),
         settingsStore: GetIt.instance<SettingsStore>(),
+        mangaReaderPrefsStore:
+            GetIt.instance.isRegistered<MangaReaderPrefsStore>()
+                ? GetIt.instance<MangaReaderPrefsStore>()
+                : null,
       );
       // Cast chapter list items to ChapterItem
       final chapters = widget.chapterList.whereType<ChapterItem>().toList();
@@ -289,34 +294,57 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget build(BuildContext context) {
     return BlocProvider.value(
       value: _bloc,
-      child: BlocBuilder<ReaderBloc, ReaderState>(
-        builder: (context, state) {
-          return Focus(
-            focusNode: _focusNode,
-            autofocus: true,
-            onKeyEvent: (node, event) => handleReaderKeyEvent(
-              context: context,
-              bloc: _bloc,
-              state: state,
-              event: event,
-            ),
-            child: Scaffold(
-              backgroundColor: Colors.black,
-              body: Stack(
-                children: [
-                  // Main reader content
-                  _buildReaderContent(state),
-                  // Persistent page indicator (always visible)
-                  if (state.status == ReaderStatus.loaded &&
-                      state.showPageNumber)
-                    _buildPageIndicator(state),
-                  // Controls overlay (animated)
-                  _buildControlsOverlay(state),
-                ],
+      child: BlocListener<ReaderBloc, ReaderState>(
+        listenWhen: (prev, curr) =>
+            !prev.stripAutoSwitchedNotice && curr.stripAutoSwitchedNotice,
+        listener: (context, state) {
+          _bloc.add(const ClearStripAutoSwitchNotice());
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          if (messenger == null) return;
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 4),
+              content: const Text('检测到竖长条漫，已自动切换为纵向滚动'),
+              action: SnackBarAction(
+                label: '切回横向',
+                onPressed: () {
+                  _bloc.add(const ChangeLayoutMode(LayoutMode.horizontal));
+                },
               ),
             ),
           );
         },
+        child: BlocBuilder<ReaderBloc, ReaderState>(
+          builder: (context, state) {
+            return Focus(
+              focusNode: _focusNode,
+              autofocus: true,
+              onKeyEvent: (node, event) => handleReaderKeyEvent(
+                context: context,
+                bloc: _bloc,
+                state: state,
+                event: event,
+              ),
+              child: Scaffold(
+                backgroundColor: Colors.black,
+                body: Stack(
+                  children: [
+                    // Main reader content
+                    _buildReaderContent(state),
+                    // Persistent page indicator (always visible)
+                    if (state.status == ReaderStatus.loaded &&
+                        state.showPageNumber)
+                      _buildPageIndicator(state),
+                    // Controls overlay (animated)
+                    _buildControlsOverlay(state),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }

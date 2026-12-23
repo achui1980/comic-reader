@@ -13,6 +13,7 @@ import 'package:comic_reader/presentation/reader/border_crop_detector.dart';
 import 'package:comic_reader/presentation/reader/widgets/horizontal_reader.dart';
 import 'package:comic_reader/presentation/reader/widgets/manga_image.dart';
 import 'package:comic_reader/presentation/reader/widgets/reader_translation_overlay_painter.dart';
+import 'package:comic_reader/presentation/reader/widgets/spread_zoom_page.dart';
 import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -700,5 +701,121 @@ void main() {
     expect(leftClipRect.right, closeTo(512.0, 0.5));
     expect(rightClipRect.left, closeTo(512.0, 0.5));
     expect(rightClipRect.right, closeTo(819.2, 0.5));
+  });
+
+  testWidgets(
+      'DualPageMode.auto falls back to single-page mode when tall webtoon strips are detected',
+      (tester) async {
+    const wideViewport = Size(1280, 800);
+    await tester.binding.setSurfaceSize(wideViewport);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final stripUri = _makePngDataUri(10, 22);
+    final images = List.generate(4, (_) => ChapterImage(url: stripUri));
+
+    final bloc = _MockReaderBloc();
+    final controller = StreamController<ReaderState>.broadcast();
+    addTearDown(controller.close);
+
+    final initialState = ReaderState(
+      status: ReaderStatus.loaded,
+      layoutMode: LayoutMode.horizontal,
+      images: images,
+      currentPage: 1,
+      totalPages: images.length,
+      dualPageMode: DualPageMode.auto,
+      dualPageCoverAlone: true,
+    );
+    whenListen(bloc, controller.stream, initialState: initialState);
+
+    await tester.pumpWidget(
+      _buildHarness(
+        bloc: bloc,
+        images: images,
+        viewportSize: wideViewport,
+        initialPage: 1,
+      ),
+    );
+    await tester.pump();
+
+    // Initially before strip dimensions arrive, auto mode shows paired spread [1, 2]
+    expect(find.byType(SpreadZoomPage), findsOneWidget);
+    expect(find.byType(MangaImage), findsNWidgets(2));
+
+    // Once >=2 pages are measured as tall strips (height/width >= 1.85), auto mode switches to single page 1
+    controller.add(
+      initialState.copyWith(
+        isStripChapter: true,
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(SpreadZoomPage), findsNothing);
+    expect(find.byType(MangaImage), findsOneWidget);
+    expect(tester.widget<MangaImage>(find.byType(MangaImage)).imageIndex, 1);
+  });
+
+  testWidgets(
+      'SeekToPage with seekAnimate=true smoothly animates adjacent spread transition and defers realignment during active scroll',
+      (tester) async {
+    const viewport = Size(1024, 768);
+    await tester.binding.setSurfaceSize(viewport);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final portraitUri = _makePngDataUri(10, 16);
+    final images = List.generate(6, (_) => ChapterImage(url: portraitUri));
+
+    final bloc = _MockReaderBloc();
+    final controller = StreamController<ReaderState>.broadcast();
+    addTearDown(controller.close);
+
+    // spreads: slot 0 = [0], slot 1 = [1, 2], slot 2 = [3, 4], slot 3 = [5]
+    final baseState = ReaderState(
+      status: ReaderStatus.loaded,
+      layoutMode: LayoutMode.horizontal,
+      images: images,
+      currentPage: 0,
+      totalPages: images.length,
+      dualPageMode: DualPageMode.dual,
+      dualPageCoverAlone: true,
+    );
+    whenListen(bloc, controller.stream, initialState: baseState);
+
+    await tester.pumpWidget(
+      _buildHarness(bloc: bloc, images: images, viewportSize: viewport),
+    );
+    await tester.pump();
+
+    final pageView = tester.widget<PageView>(find.byType(PageView));
+    final pageController = pageView.controller!;
+    expect(pageController.page, closeTo(0.0, 0.01));
+
+    // Emit adjacent animated seek to page 1 (slot 1)
+    controller.add(
+      baseState.copyWith(currentPage: 1, seekPage: 1, seekAnimate: true),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+
+    // Mid-flight: controller.page is strictly between 0 and 1 (smooth animation, not instant jump)
+    expect(pageController.page!, greaterThan(0.01));
+    expect(pageController.page!, lessThan(0.99));
+
+    // Emit widePageIndices update mid-scroll -> must NOT snap/abort active animation!
+    controller.add(
+      baseState.copyWith(
+        currentPage: 1,
+        widePageIndices: const {3},
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(pageController.position.isScrollingNotifier.value, isTrue);
+
+    // Finish animation -> settles cleanly on slot 1 [1, 2]
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(pageController.page, closeTo(1.0, 0.01));
+    expect(pageController.position.isScrollingNotifier.value, isFalse);
   });
 }

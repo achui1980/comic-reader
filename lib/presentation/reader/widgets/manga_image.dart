@@ -15,6 +15,7 @@ import 'package:comic_reader/data/sources/wu55comic_decoder.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/border_crop_detector.dart';
+import 'package:comic_reader/presentation/reader/webtoon_strip_detector.dart';
 import 'package:comic_reader/presentation/reader/widgets/manga_image_file.dart'
     if (dart.library.io) 'package:comic_reader/presentation/reader/widgets/manga_image_file_io.dart';
 import 'package:comic_reader/presentation/reader/widgets/web_direct_image.dart'
@@ -53,6 +54,9 @@ class MangaImage extends StatefulWidget {
   /// Invoked post-frame whenever the effective [NormalizedCropRect] (after
   /// applying [borderCropAxes]) changes so external overlays stay aligned.
   final ValueChanged<NormalizedCropRect>? onCropResolved;
+  /// Invoked asynchronously when top/bottom edge RGB signature is sampled for
+  /// early webtoon horizontal-slice seam detection.
+  final ValueChanged<PageEdgeSignature>? onEdgeSignatureResolved;
 
   const MangaImage({
     super.key,
@@ -68,6 +72,7 @@ class MangaImage extends StatefulWidget {
     this.imageAlignment = Alignment.center,
     this.onResolvedImageSize,
     this.onCropResolved,
+    this.onEdgeSignatureResolved,
   });
 
   @override
@@ -102,6 +107,7 @@ class _MangaImageState extends State<MangaImage> {
   NormalizedCropRect _detectedCrop = NormalizedCropRect.full;
   NormalizedCropRect? _lastReportedEffectiveCrop;
   String? _cropInFlightOrDoneKey;
+  String? _edgeSignatureKey;
   bool _postFrameScheduled = false;
   bool _pendingRebuild = false;
 
@@ -179,6 +185,7 @@ class _MangaImageState extends State<MangaImage> {
     _detectedCrop = NormalizedCropRect.full;
     _lastReportedEffectiveCrop = null;
     _cropInFlightOrDoneKey = null;
+    _edgeSignatureKey = null;
     _localPath = null;
     _manifestImage = null;
     _dataUriBytes = null;
@@ -249,6 +256,31 @@ class _MangaImageState extends State<MangaImage> {
       _lastResolvedSegments = segments;
     }
     _resolvedSize = size;
+
+    final idx = widget.imageIndex;
+    if (widget.onEdgeSignatureResolved != null &&
+        idx != null &&
+        idx >= 0 &&
+        idx < WebtoonStripDetector.maxSignaturePageIndex &&
+        segments <= 1) {
+      final sigKey = _cropCacheKey;
+      if (_edgeSignatureKey != sigKey) {
+        _edgeSignatureKey = sigKey;
+        final cloned = image.clone();
+        unawaited(() async {
+          try {
+            final sig = await PageEdgeSignature.extractFromUiImage(
+              cloned,
+              segments: segments,
+            );
+            if (!mounted || _edgeSignatureKey != sigKey || sig == null) return;
+            widget.onEdgeSignatureResolved?.call(sig);
+          } finally {
+            cloned.dispose();
+          }
+        }());
+      }
+    }
 
     final cropChangedSynchronously = _ensureCropDetection(inDidUpdate: false);
     final needsRebuild =
@@ -633,13 +665,13 @@ class _MangaImageState extends State<MangaImage> {
         image: provider,
         fit: widget.fit,
         alignment: widget.imageAlignment,
-        width: widget.disableGesture ? double.infinity : null,
+        width: _fitWidthFill,
         frameBuilder: widget.disableGesture
             ? (context, child, frame, wasSynchronouslyLoaded) {
                 if (wasSynchronouslyLoaded || frame != null) return child;
-                return SizedBox(
-                  height: MediaQuery.of(context).size.width * 1.4,
-                  child: const Center(
+                return _buildVerticalPlaceholder(
+                  context,
+                  const Center(
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
                 );
@@ -670,6 +702,26 @@ class _MangaImageState extends State<MangaImage> {
     }
   }
 
+  double? get _fitWidthFill =>
+      widget.disableGesture && widget.fit == BoxFit.fitWidth
+          ? double.infinity
+          : null;
+
+  Widget _buildVerticalPlaceholder(BuildContext context, Widget child) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final baseWidth =
+            constraints.hasBoundedWidth && constraints.maxWidth > 0
+                ? constraints.maxWidth
+                : MediaQuery.of(context).size.width;
+        return SizedBox(
+          width: double.infinity,
+          height: baseWidth * 1.4,
+          child: child,
+        );
+      },
+    );
+  }
   Widget _buildImageContent(BuildContext context) {
     // Placeholder for images not yet resolved (progressive loading)
     if (widget.image.url.isEmpty) {
@@ -687,10 +739,7 @@ class _MangaImageState extends State<MangaImage> {
         ),
       );
       if (widget.disableGesture) {
-        return SizedBox(
-          height: MediaQuery.of(context).size.width * 1.4,
-          child: placeholder,
-        );
+        return _buildVerticalPlaceholder(context, placeholder);
       }
       return placeholder;
     }
@@ -705,6 +754,7 @@ class _MangaImageState extends State<MangaImage> {
       final isJmc = effectiveImage.scrambleType == ScrambleType.jmc;
       return buildFileImage(
         path: _localPath!,
+        width: _fitWidthFill,
         fit: widget.fit,
         alignment: widget.imageAlignment,
         onImageLoaded: (img) {
@@ -746,6 +796,7 @@ class _MangaImageState extends State<MangaImage> {
     if (widget.image.url.startsWith('file://')) {
       return buildFileImage(
         path: filePathFromUri(widget.image.url),
+        width: _fitWidthFill,
         fit: widget.fit,
         alignment: widget.imageAlignment,
         onImageLoaded: (img) {

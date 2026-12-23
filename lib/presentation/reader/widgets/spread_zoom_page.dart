@@ -6,6 +6,7 @@ import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
 import 'package:comic_reader/presentation/reader/border_crop_detector.dart';
 import 'package:comic_reader/presentation/reader/spread_layout_calculator.dart';
+import 'package:comic_reader/presentation/reader/webtoon_strip_detector.dart';
 import 'border_cropped_display.dart';
 import 'manga_image.dart';
 import 'reader_translation_overlay_painter.dart';
@@ -139,6 +140,7 @@ class ReaderPagePane extends StatelessWidget {
   final NormalizedCropRect resolvedCrop;
   final ValueChanged<Size> onResolvedImageSize;
   final ValueChanged<NormalizedCropRect> onCropResolved;
+  final ValueChanged<PageEdgeSignature>? onEdgeSignatureResolved;
 
   const ReaderPagePane({
     super.key,
@@ -152,6 +154,7 @@ class ReaderPagePane extends StatelessWidget {
     required this.resolvedCrop,
     required this.onResolvedImageSize,
     required this.onCropResolved,
+    this.onEdgeSignatureResolved,
   });
 
   void _showTranslationError(BuildContext context, String? errorMessage) {
@@ -186,6 +189,7 @@ class ReaderPagePane extends StatelessWidget {
       imageIndex: pageIndex,
       onResolvedImageSize: onResolvedImageSize,
       onCropResolved: onCropResolved,
+      onEdgeSignatureResolved: onEdgeSignatureResolved,
     );
 
     final info = state.pageTranslations[pageIndex] ?? PageTranslationInfo.idle;

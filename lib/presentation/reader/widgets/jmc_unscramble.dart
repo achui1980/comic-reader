@@ -70,7 +70,12 @@ class JmcUnscrambledImage extends StatelessWidget {
 
     if (segments <= 0) {
       // No scrambling needed, render directly
-      return RawImage(image: image, fit: fit, alignment: alignment);
+      return RawImage(
+        image: image,
+        width: fit == BoxFit.fitWidth ? double.infinity : null,
+        fit: fit,
+        alignment: alignment,
+      );
     }
 
     return FittedBox(

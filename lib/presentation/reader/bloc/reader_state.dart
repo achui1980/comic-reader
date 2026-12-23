@@ -97,7 +97,12 @@ class ReaderState extends Equatable {
   final bool dualPageCoverAlone;
   final bool cropBorders;
   final Set<int> widePageIndices;
+  final bool isStripChapter;
+  final bool stripAutoSwitchedNotice;
+  final bool hasMangaPrefsOverride;
+  final bool hasMangaLayoutOverride;
   final Size viewportSize;
+  final bool seekAnimate;
 
   // --- Manga translation overlay ---
   /// 漫画翻译功能总开关（AppSettings.mangaTranslationEnabled 的镜像）。
@@ -140,7 +145,12 @@ class ReaderState extends Equatable {
     this.dualPageCoverAlone = true,
     this.cropBorders = false,
     this.widePageIndices = const <int>{},
+    this.isStripChapter = false,
+    this.stripAutoSwitchedNotice = false,
+    this.hasMangaPrefsOverride = false,
+    this.hasMangaLayoutOverride = false,
     this.viewportSize = Size.zero,
+    this.seekAnimate = false,
     this.translationFeatureEnabled = false,
     this.translationEnabled = false,
     this.pageTranslations = const {},
@@ -165,6 +175,7 @@ class ReaderState extends Equatable {
     int? currentChapterIndex,
     int? lastLoadedChapterIndex,
     int? seekPage,
+    bool? seekAnimate,
     List<ChapterBoundary>? chapterBoundaries,
     bool? isAppendingNext,
     bool? isProgressiveLoading,
@@ -177,6 +188,10 @@ class ReaderState extends Equatable {
     bool? dualPageCoverAlone,
     bool? cropBorders,
     Set<int>? widePageIndices,
+    bool? isStripChapter,
+    bool? stripAutoSwitchedNotice,
+    bool? hasMangaPrefsOverride,
+    bool? hasMangaLayoutOverride,
     Size? viewportSize,
     bool? translationFeatureEnabled,
     bool? translationEnabled,
@@ -201,6 +216,7 @@ class ReaderState extends Equatable {
       currentChapterIndex: currentChapterIndex ?? this.currentChapterIndex,
       lastLoadedChapterIndex: lastLoadedChapterIndex ?? this.lastLoadedChapterIndex,
       seekPage: seekPage,
+      seekAnimate: seekPage == null ? false : (seekAnimate ?? this.seekAnimate),
       chapterBoundaries: chapterBoundaries ?? this.chapterBoundaries,
       isAppendingNext: isAppendingNext ?? this.isAppendingNext,
       isProgressiveLoading: isProgressiveLoading ?? this.isProgressiveLoading,
@@ -213,6 +229,13 @@ class ReaderState extends Equatable {
       dualPageCoverAlone: dualPageCoverAlone ?? this.dualPageCoverAlone,
       cropBorders: cropBorders ?? this.cropBorders,
       widePageIndices: widePageIndices ?? this.widePageIndices,
+      isStripChapter: isStripChapter ?? this.isStripChapter,
+      stripAutoSwitchedNotice:
+          stripAutoSwitchedNotice ?? this.stripAutoSwitchedNotice,
+      hasMangaPrefsOverride:
+          hasMangaPrefsOverride ?? this.hasMangaPrefsOverride,
+      hasMangaLayoutOverride:
+          hasMangaLayoutOverride ?? this.hasMangaLayoutOverride,
       viewportSize: viewportSize ?? this.viewportSize,
       translationFeatureEnabled:
           translationFeatureEnabled ?? this.translationFeatureEnabled,
@@ -230,6 +253,7 @@ class ReaderState extends Equatable {
         isHorizontal: layoutMode == LayoutMode.horizontal,
         mode: dualPageMode,
         viewportSize: viewport,
+        isStripChapter: isStripChapter,
       );
 
   /// Whether dual-page spread layout is active for the last reported [viewportSize].
@@ -341,6 +365,7 @@ class ReaderState extends Equatable {
         currentChapterIndex,
         lastLoadedChapterIndex,
         seekPage,
+        seekAnimate,
         chapterBoundaries,
         isAppendingNext,
         isProgressiveLoading,
@@ -353,6 +378,10 @@ class ReaderState extends Equatable {
         dualPageCoverAlone,
         cropBorders,
         widePageIndices,
+        isStripChapter,
+        stripAutoSwitchedNotice,
+        hasMangaPrefsOverride,
+        hasMangaLayoutOverride,
         viewportSize,
         translationFeatureEnabled,
         translationEnabled,

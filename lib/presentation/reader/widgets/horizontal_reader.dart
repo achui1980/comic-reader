@@ -1,5 +1,5 @@
 import 'dart:async' show unawaited;
-import 'dart:typed_data' show Uint8List;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -13,6 +13,7 @@ import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
 import 'package:comic_reader/presentation/reader/border_crop_detector.dart';
 import 'package:comic_reader/presentation/reader/spread_layout_calculator.dart';
+import 'package:comic_reader/presentation/reader/webtoon_strip_detector.dart';
 import 'manga_image_loader.dart';
 import 'spread_zoom_page.dart';
 
@@ -49,6 +50,8 @@ class _HorizontalReaderState extends State<HorizontalReader> {
   List<SpreadSlot> _currentSpreads = const [];
   bool _spreadRealignScheduled = false;
   bool _suppressPageChangedCallback = false;
+  ValueNotifier<bool>? _scrollWaitNotifier;
+  VoidCallback? _scrollWaitListener;
 
   int _anchorPage = 0;
   bool _isSpreadZoomed = false;
@@ -59,6 +62,7 @@ class _HorizontalReaderState extends State<HorizontalReader> {
   Size? _pendingViewportToReport;
 
   final Map<int, Size> _reportedImageSizes = {};
+  final Set<int> _probedSignaturePages = {};
   final Map<int, NormalizedCropRect> _resolvedCrops = {};
 
   static bool _hasCustomPaintedScramble(List<ChapterImage> images) {
@@ -102,6 +106,7 @@ class _HorizontalReaderState extends State<HorizontalReader> {
               oldWidget.images.first.url != widget.images.first.url);
       if (chapterSwitched) {
         _reportedImageSizes.clear();
+        _probedSignaturePages.clear();
         _resolvedCrops.clear();
         _anchorPage = widget.images.isEmpty
             ? 0
@@ -120,8 +125,19 @@ class _HorizontalReaderState extends State<HorizontalReader> {
     }
   }
 
+  void _clearScrollWaitListener() {
+    final notifier = _scrollWaitNotifier;
+    final listener = _scrollWaitListener;
+    if (notifier != null && listener != null) {
+      notifier.removeListener(listener);
+    }
+    _scrollWaitNotifier = null;
+    _scrollWaitListener = null;
+  }
+
   @override
   void dispose() {
+    _clearScrollWaitListener();
     _spreadPageController?.dispose();
     _gesturePageController?.dispose();
     for (final c in _retiredControllers) {
@@ -133,6 +149,9 @@ class _HorizontalReaderState extends State<HorizontalReader> {
 
   void _retireController(ChangeNotifier? controller) {
     if (controller == null) return;
+    if (identical(controller, _spreadPageController)) {
+      _clearScrollWaitListener();
+    }
     _retiredControllers.add(controller);
     if (_retireCleanupScheduled) return;
     _retireCleanupScheduled = true;
@@ -171,6 +190,7 @@ class _HorizontalReaderState extends State<HorizontalReader> {
       isHorizontal: true,
       mode: state.dualPageMode,
       viewportSize: viewport,
+      isStripChapter: state.isStripChapter,
     );
     final spreads = SpreadLayoutCalculator.computeSpreads(
       totalPages: widget.images.length,
@@ -231,19 +251,43 @@ class _HorizontalReaderState extends State<HorizontalReader> {
     _spreadRealignScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _spreadRealignScheduled = false;
-      if (!mounted || !_usingSpreadView || _currentSpreads.isEmpty) return;
-      final controller = _spreadPageController;
-      if (controller == null || !controller.hasClients) return;
-      final targetIdx = SpreadLayoutCalculator.spreadIndexForPage(
-        _currentSpreads,
-        _anchorPage,
-      ).clamp(0, _currentSpreads.length - 1);
-      final currentIdx =
-          (controller.page ?? controller.initialPage.toDouble()).round();
-      if (currentIdx != targetIdx) {
-        _jumpControllerSilently(targetIdx);
-      }
+      _applyOrDeferSpreadRealignment();
     });
+  }
+
+  void _applyOrDeferSpreadRealignment() {
+    if (!mounted || !_usingSpreadView || _currentSpreads.isEmpty) return;
+    final controller = _spreadPageController;
+    if (controller == null || !controller.hasClients) return;
+    final notifier = controller.position.isScrollingNotifier;
+    if (notifier.value) {
+      if (identical(_scrollWaitNotifier, notifier) &&
+          _scrollWaitListener != null) {
+        return;
+      }
+      _clearScrollWaitListener();
+      void onScrollStateChanged() {
+        if (notifier.value) return;
+        _clearScrollWaitListener();
+        if (!mounted) return;
+        _scheduleSpreadRealignment();
+      }
+
+      _scrollWaitNotifier = notifier;
+      _scrollWaitListener = onScrollStateChanged;
+      notifier.addListener(onScrollStateChanged);
+      return;
+    }
+
+    final targetIdx = SpreadLayoutCalculator.spreadIndexForPage(
+      _currentSpreads,
+      _anchorPage,
+    ).clamp(0, _currentSpreads.length - 1);
+    final currentIdx =
+        (controller.page ?? controller.initialPage.toDouble()).round();
+    if (currentIdx != targetIdx) {
+      _jumpControllerSilently(targetIdx);
+    }
   }
 
   bool get _hasClients => _usingSpreadView
@@ -279,20 +323,32 @@ class _HorizontalReaderState extends State<HorizontalReader> {
     }
   }
 
-  void _jumpToMangaPage(int mangaPage) {
+  void _jumpToMangaPage(int mangaPage, {bool animate = false}) {
     if (widget.images.isEmpty) return;
     final clampedPage = mangaPage.clamp(0, widget.images.length - 1);
     _anchorPage = clampedPage;
+
+    final int targetControllerIdx;
     if (_usingSpreadView) {
       if (_currentSpreads.isEmpty) return;
-      final spreadIdx = SpreadLayoutCalculator.spreadIndexForPage(
+      targetControllerIdx = SpreadLayoutCalculator.spreadIndexForPage(
         _currentSpreads,
         clampedPage,
       ).clamp(0, _currentSpreads.length - 1);
-      _jumpControllerSilently(spreadIdx);
     } else {
-      _jumpControllerSilently(clampedPage);
+      targetControllerIdx = clampedPage;
     }
+
+    if (animate) {
+      final currentIdx =
+          (_currentControllerPage ?? targetControllerIdx.toDouble()).round();
+      if ((targetControllerIdx - currentIdx).abs() == 1) {
+        _resetZoomOnPageChange();
+        _animateToControllerIndex(targetControllerIdx);
+        return;
+      }
+    }
+    _jumpControllerSilently(targetControllerIdx);
   }
 
   void _animateToControllerIndex(int index) {
@@ -385,6 +441,21 @@ class _HorizontalReaderState extends State<HorizontalReader> {
         );
   }
 
+  void _handleResolvedEdgeSignature(int pageIndex, PageEdgeSignature sig) {
+    if (!mounted) return;
+    final size = _reportedImageSizes[pageIndex];
+    if (size == null) return;
+    _probedSignaturePages.add(pageIndex);
+    context.read<ReaderBloc>().add(
+          ReportPageImageSize(
+            pageIndex: pageIndex,
+            width: size.width,
+            height: size.height,
+            edgeSignature: sig,
+          ),
+        );
+  }
+
   void _handleResolvedPageCrop(int pageIndex, NormalizedCropRect crop) {
     if (!mounted) return;
     final previous = _resolvedCrops[pageIndex] ?? NormalizedCropRect.full;
@@ -464,12 +535,23 @@ class _HorizontalReaderState extends State<HorizontalReader> {
         !GetIt.instance.isRegistered<ChapterCacheService>()) {
       return;
     }
+    final capturedChapterId = state.chapterId;
+    final shouldProbeStripSeam = !state.hasMangaLayoutOverride &&
+        !state.isStripChapter &&
+        fromPage < WebtoonStripDetector.maxSignaturePageIndex;
     final lookahead = _currentDualActive ? 4 : 2;
     for (int i = 1; i <= lookahead; i++) {
       final nextIdx = fromPage + i;
       if (nextIdx >= widget.images.length) continue;
       final image = widget.images[nextIdx];
       if (image.url.isEmpty) continue;
+      final probeThisPage = shouldProbeStripSeam &&
+          nextIdx < 3 &&
+          !_probedSignaturePages.contains(nextIdx) &&
+          image.scrambleType == ScrambleType.none;
+      if (probeThisPage) {
+        _probedSignaturePages.add(nextIdx);
+      }
       unawaited(
         loadAndCacheImageBytes(
           image: image,
@@ -477,9 +559,42 @@ class _HorizontalReaderState extends State<HorizontalReader> {
           mangaId: state.mangaId,
           chapterId: state.chapterId,
           imageIndex: nextIdx,
-        ).catchError((Object e) {
+        ).then((bytes) async {
+          if (!probeThisPage || bytes.isEmpty || !mounted) return;
+          if (bloc.isClosed || bloc.state.chapterId != capturedChapterId) {
+            return;
+          }
+          ui.Codec? codec;
+          ui.Image? decoded;
+          try {
+            codec = await ui.instantiateImageCodec(bytes);
+            final frame = await codec.getNextFrame();
+            decoded = frame.image;
+            final w = decoded.width.toDouble();
+            final h = decoded.height.toDouble();
+            final sig = await PageEdgeSignature.extractFromUiImage(decoded);
+            if (!mounted ||
+                bloc.isClosed ||
+                bloc.state.chapterId != capturedChapterId) {
+              return;
+            }
+            _reportedImageSizes[nextIdx] = Size(w, h);
+            bloc.add(
+              ReportPageImageSize(
+                pageIndex: nextIdx,
+                width: w,
+                height: h,
+                edgeSignature: sig,
+              ),
+            );
+          } catch (_) {
+            // Best-effort strip probe; ignore malformed bytes.
+          } finally {
+            decoded?.dispose();
+            codec?.dispose();
+          }
+        }).catchError((Object e) {
           debugPrint('[HorizontalReader] Precache failed for index $nextIdx: $e');
-          return Uint8List(0);
         }),
       );
     }
@@ -508,7 +623,7 @@ class _HorizontalReaderState extends State<HorizontalReader> {
             if (target == null) return;
             final bloc = context.read<ReaderBloc>();
             if (_hasClients && widget.images.isNotEmpty) {
-              _jumpToMangaPage(target);
+              _jumpToMangaPage(target, animate: state.seekAnimate);
               if (state.translationEnabled) {
                 _requestTranslationsAround(bloc, target);
               }
@@ -543,6 +658,7 @@ class _HorizontalReaderState extends State<HorizontalReader> {
                 prev.dualPageMode != curr.dualPageMode ||
                 prev.dualPageCoverAlone != curr.dualPageCoverAlone ||
                 prev.widePageIndices != curr.widePageIndices ||
+                prev.isStripChapter != curr.isStripChapter ||
                 prev.chapterBoundaries != curr.chapterBoundaries ||
                 prev.showTapZones != curr.showTapZones ||
                 prev.tapZonesInvert != curr.tapZonesInvert,
@@ -686,6 +802,8 @@ class _HorizontalReaderState extends State<HorizontalReader> {
       resolvedCrop: _resolvedCrops[pageIndex] ?? NormalizedCropRect.full,
       onResolvedImageSize: (size) => _handleResolvedPageSize(pageIndex, size),
       onCropResolved: (crop) => _handleResolvedPageCrop(pageIndex, crop),
+      onEdgeSignatureResolved: (sig) =>
+          _handleResolvedEdgeSignature(pageIndex, sig),
     );
   }
 }

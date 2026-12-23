@@ -65,6 +65,7 @@ import 'package:comic_reader/data/local/auth_store.dart';
 import 'package:comic_reader/data/local/update_store.dart';
 import 'package:comic_reader/data/local/ai_metadata_store.dart';
 import 'package:comic_reader/data/local/work_group_store.dart';
+import 'package:comic_reader/data/local/manga_reader_prefs_store.dart';
 import 'package:comic_reader/data/local/library_update_service.dart';
 import 'package:comic_reader/data/local/backup_service.dart';
 import 'package:comic_reader/data/local/download_manager.dart';
@@ -114,6 +115,9 @@ void configureDependencies() {
   );
   getIt.registerLazySingleton<WorkGroupStore>(
     () => WorkGroupStore(storage: getIt<LocalStorage>()),
+  );
+  getIt.registerLazySingleton<MangaReaderPrefsStore>(
+    () => MangaReaderPrefsStore(storage: getIt<LocalStorage>()),
   );
 
   // HTTP Client

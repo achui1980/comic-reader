@@ -37,6 +37,7 @@ class BackupService {
     'ai_metadata',
     'work_groups',
     'ai_config',
+    'manga_reader_prefs',
   ];
 
   /// **故意**不参与备份的 LocalStorage key 清单。

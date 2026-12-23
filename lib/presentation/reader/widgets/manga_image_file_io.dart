@@ -11,12 +11,14 @@ Widget buildFileImage({
   required String path,
   required BoxFit fit,
   required VoidCallback onFailed,
+  double? width,
   Alignment alignment = Alignment.center,
   ValueChanged<ui.Image>? onImageLoaded,
   Widget Function(ExtendedImageState state)? onCompleted,
 }) {
   return ExtendedImage.file(
     File(path),
+    width: width,
     fit: fit,
     alignment: alignment,
     loadStateChanged: (state) {

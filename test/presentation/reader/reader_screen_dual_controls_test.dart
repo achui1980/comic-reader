@@ -79,9 +79,13 @@ void main() {
                   ),
                 );
                 expect(rightRes, KeyEventResult.handled);
-                verify(() => bloc.add(const SeekToPage(3))).called(1);
+                verify(
+                  () => bloc.add(const SeekToPage(3, animate: true)),
+                ).called(1);
                 verify(() => bloc.add(const PageChanged(3))).called(1);
-                verifyNever(() => bloc.add(const SeekToPage(2)));
+                verifyNever(
+                  () => bloc.add(const SeekToPage(2, animate: true)),
+                );
 
                 // 2) From spread [3, 4] (currentPage: 3), VolumeUp steps back to spread [1, 2] (primaryPage 1)
                 clearInteractions(bloc);
@@ -97,7 +101,9 @@ void main() {
                   ),
                 );
                 expect(volUpRes, KeyEventResult.handled);
-                verify(() => bloc.add(const SeekToPage(1))).called(1);
+                verify(
+                  () => bloc.add(const SeekToPage(1, animate: true)),
+                ).called(1);
 
                 // 3) From final paired spread [3, 4] (currentPage: 3 < 4!), Space triggers LoadNextChapter
                 clearInteractions(bloc);
@@ -113,7 +119,9 @@ void main() {
                 );
                 expect(spaceAtEnd, KeyEventResult.handled);
                 verify(() => bloc.add(const LoadNextChapter())).called(1);
-                verifyNever(() => bloc.add(const SeekToPage(4)));
+                verifyNever(
+                  () => bloc.add(const SeekToPage(4, animate: true)),
+                );
 
                 // 4) RTL inverts ArrowLeft -> next spread (3) and ArrowRight -> previous spread (0)
                 clearInteractions(bloc);
@@ -129,7 +137,9 @@ void main() {
                     timeStamp: Duration.zero,
                   ),
                 );
-                verify(() => bloc.add(const SeekToPage(3))).called(1);
+                verify(
+                  () => bloc.add(const SeekToPage(3, animate: true)),
+                ).called(1);
 
                 handleReaderKeyEvent(
                   context: context,
@@ -141,7 +151,9 @@ void main() {
                     timeStamp: Duration.zero,
                   ),
                 );
-                verify(() => bloc.add(const SeekToPage(0))).called(1);
+                verify(
+                  () => bloc.add(const SeekToPage(0, animate: true)),
+                ).called(1);
 
                 // 5) From first spread [0] on chapter index 1, ArrowLeft triggers LoadPreviousChapter
                 clearInteractions(bloc);
@@ -213,7 +225,7 @@ void main() {
           ),
         );
 
-        verify(() => bloc.add(const SeekToPage(3))).called(1);
+        verify(() => bloc.add(const SeekToPage(3, animate: true))).called(1);
       },
     );
   });
@@ -335,6 +347,15 @@ void main() {
         expect(find.text('双页'), findsOneWidget);
         expect(find.text('首页封面单独显示'), findsOneWidget);
         expect(find.text('自动裁切白边/黑边'), findsOneWidget);
+        expect(find.text('从左到右'), findsOneWidget);
+        expect(find.text('从右到左 (日漫)'), findsOneWidget);
+
+        // Select '从右到左 (日漫)' -> ChangeDirection(ReadingDirection.rtl)
+        await tester.tap(find.text('从右到左 (日漫)'));
+        await tester.pump();
+        verify(
+          () => bloc.add(const ChangeDirection(ReadingDirection.rtl)),
+        ).called(1);
 
         // Select '双页' -> ChangeDualPageMode(DualPageMode.dual)
         await tester.tap(find.text('双页'));
@@ -436,6 +457,64 @@ void main() {
 
         verify(() => bloc.add(const SeekToPage(1))).called(1);
         verifyNever(() => bloc.add(const SeekToPage(2)));
+      },
+    );
+
+    testWidgets(
+      'shows auto-switch strip SnackBar with 切回横向 action and supports resetting per-manga prefs',
+      (tester) async {
+        final bloc = _MockReaderBloc();
+        final controller = StreamController<ReaderState>.broadcast();
+        addTearDown(controller.close);
+
+        final initialState = ReaderState(
+          status: ReaderStatus.loaded,
+          layoutMode: LayoutMode.horizontal,
+          images: buildImages(4),
+          totalPages: 4,
+          currentPage: 0,
+          showControls: true,
+          hasMangaPrefsOverride: true,
+        );
+        whenListen(bloc, controller.stream, initialState: initialState);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ReaderScreen(
+              sourceId: 'mhgm',
+              mangaId: 'm1',
+              chapterId: 'c1',
+              bloc: bloc,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Trigger stripAutoSwitchedNotice -> SnackBar with 切回横向 appears
+        controller.add(initialState.copyWith(
+          layoutMode: LayoutMode.vertical,
+          stripAutoSwitchedNotice: true,
+        ));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(find.textContaining('已自动切换为纵向'), findsOneWidget);
+        verify(() => bloc.add(const ClearStripAutoSwitchNotice())).called(1);
+
+        await tester.tap(find.text('切回横向'));
+        await tester.pump();
+        verify(() => bloc.add(const ChangeLayoutMode(LayoutMode.horizontal)))
+            .called(1);
+
+        // Open display settings sheet -> shows per-manga reset button
+        await tester.tap(find.byTooltip('显示与双页设置'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(find.text('恢复全局默认'), findsOneWidget);
+        await tester.tap(find.text('恢复全局默认'));
+        await tester.pump();
+        verify(() => bloc.add(const ResetMangaReaderPrefs())).called(1);
       },
     );
   });

@@ -171,6 +171,7 @@ class _BottomBarState extends State<_BottomBar> {
   void _showDisplaySettingsSheet(BuildContext context, ReaderBloc bloc) {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: const Color(0xFF1C1C1E),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -340,7 +341,7 @@ class _ReaderDisplaySettingsSheet extends StatelessWidget {
             final bloc = context.read<ReaderBloc>();
             final isHorizontal = state.layoutMode == LayoutMode.horizontal;
 
-            return Padding(
+            return SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -357,12 +358,33 @@ class _ReaderDisplaySettingsSheet extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    '显示与双页设置',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '显示与双页设置',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (state.hasMangaPrefsOverride)
+                        TextButton(
+                          onPressed: () =>
+                              bloc.add(const ResetMangaReaderPrefs()),
+                          child: const Text('恢复全局默认'),
+                        ),
+                    ],
+                  ),
+                  Text(
+                    state.hasMangaPrefsOverride
+                        ? '当前已为本漫画单独保存阅读偏好（不影响其他漫画）'
+                        : '在此修改仅对本漫画生效并自动记忆',
+                    style: const TextStyle(
+                      color: Colors.white54,
+                      fontSize: 12,
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -377,7 +399,7 @@ class _ReaderDisplaySettingsSheet extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text(
                     isHorizontal
-                        ? '宽屏或平板阅读时可将相邻两页左右无缝拼合'
+                        ? '将左右两半单页拼成完整跨页；「自动宽屏」遇到竖长条漫会自动保持单页'
                         : '仅横向翻页模式生效（当前为竖向条漫模式）',
                     style: const TextStyle(
                       color: Colors.white60,
@@ -411,12 +433,54 @@ class _ReaderDisplaySettingsSheet extends StatelessWidget {
                           : null,
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '翻页与跨页方向',
+                    style: TextStyle(
+                      color: isHorizontal ? Colors.white : Colors.white54,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    isHorizontal
+                        ? '日漫跨页大图左右顺序相反时，切换为「从右到左 (日漫)」即可正确拼合'
+                        : '翻页方向在竖向滚动模式下无需设置',
+                    style: const TextStyle(
+                      color: Colors.white60,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<ReadingDirection>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(
+                          value: ReadingDirection.ltr,
+                          label: Text('从左到右'),
+                        ),
+                        ButtonSegment(
+                          value: ReadingDirection.rtl,
+                          label: Text('从右到左 (日漫)'),
+                        ),
+                      ],
+                      selected: {state.direction},
+                      onSelectionChanged: isHorizontal
+                          ? (selection) => bloc.add(
+                                ChangeDirection(selection.first),
+                              )
+                          : null,
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('首页封面单独显示'),
                     subtitle: const Text(
-                      '双页错页时关闭即可一键修正奇偶配对',
+                      '双页左右错开一页时，开关此项即可一键对齐跨页配对',
                       style: TextStyle(fontSize: 12, color: Colors.white60),
                     ),
                     value: state.dualPageCoverAlone,
@@ -428,7 +492,7 @@ class _ReaderDisplaySettingsSheet extends StatelessWidget {
                     contentPadding: EdgeInsets.zero,
                     title: const Text('自动裁切白边/黑边'),
                     subtitle: const Text(
-                      '横向四边贴合中缝，条漫仅裁左右边',
+                      '横向四边贴合消除跨页中缝白条，条漫仅裁左右边',
                       style: TextStyle(fontSize: 12, color: Colors.white60),
                     ),
                     value: state.cropBorders,

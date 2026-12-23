@@ -49,14 +49,21 @@ class SpreadLayoutCalculator {
   /// 判定横向宽幅跨页图的宽高比阈值（`width / height > 1.15`）。
   static const double wideAspectThreshold = 1.15;
 
+  /// 判定竖长条漫切片的宽高比阈值（`height / width >= 1.85`）。
+  static const double tallStripAspectThreshold = 1.85;
+
   /// `DualPageMode.auto` 触发双页所需的最小视口宽度（逻辑像素）。
   static const double autoMinViewportWidth = 720.0;
 
   /// 判定当前视口与模式是否激活双页拼接。
+  ///
+  /// 在 [DualPageMode.auto] 下，若当前章节已被识别为竖长条漫切片（[isStripChapter] 为 `true`），
+  /// 自动退回单页展示，避免将上下连贯的条漫切片错误地左右并排；[DualPageMode.dual] 仍强制双页。
   static bool isDualPageActive({
     required bool isHorizontal,
     required DualPageMode mode,
     required Size viewportSize,
+    bool isStripChapter = false,
   }) {
     if (!isHorizontal) return false;
     switch (mode) {
@@ -65,6 +72,7 @@ class SpreadLayoutCalculator {
       case DualPageMode.dual:
         return true;
       case DualPageMode.auto:
+        if (isStripChapter) return false;
         return viewportSize.width > viewportSize.height &&
             viewportSize.width >= autoMinViewportWidth;
     }
@@ -76,6 +84,23 @@ class SpreadLayoutCalculator {
       return false;
     }
     return (width / height) > wideAspectThreshold;
+  }
+
+  /// 判定给定像素宽高是否属于竖长条漫切片（`height / width >= 1.85`）。
+  static bool isTallStripAspectRatio(double width, double height) {
+    if (width <= 0 || height <= 0 || !width.isFinite || !height.isFinite) {
+      return false;
+    }
+    return (height / width) >= tallStripAspectThreshold;
+  }
+
+  /// 判定已测量页面的集合是否表现为竖长条漫章节（至少 2 张已测量图片且半数及以上为竖长条切片）。
+  static bool isStripChapter({
+    required int measuredPageCount,
+    required int tallPageCount,
+  }) {
+    if (measuredPageCount < 2 || tallPageCount < 2) return false;
+    return tallPageCount * 2 >= measuredPageCount;
   }
 
   /// 计算整条图片流对应的 [SpreadSlot] 序列。

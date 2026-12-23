@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert' show base64Decode;
 import 'dart:typed_data';
+import 'dart:ui' show Size;
 
 import 'package:bloc_test/bloc_test.dart';
+import 'package:comic_reader/data/local/local_storage.dart';
+import 'package:comic_reader/data/local/manga_reader_prefs_store.dart';
 import 'package:comic_reader/data/local/reading_history_store.dart';
 import 'package:comic_reader/data/local/settings_store.dart' as settings;
 import 'package:comic_reader/data/translation/models/page_translation.dart';
@@ -12,6 +15,7 @@ import 'package:comic_reader/domain/repositories/manga_repository.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
+import 'package:comic_reader/presentation/reader/webtoon_strip_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
@@ -24,6 +28,24 @@ class _MockReadingHistoryStore extends Mock implements ReadingHistoryStore {}
 class _MockSettingsStore extends Mock implements settings.SettingsStore {}
 
 class _MockTranslationPipeline extends Mock implements TranslationPipeline {}
+
+class _InMemoryStorage implements LocalStorage {
+  _InMemoryStorage(this._data);
+  final Map<String, Map<String, dynamic>> _data;
+
+  @override
+  Future<Map<String, dynamic>?> read(String name) async => _data[name];
+
+  @override
+  Future<void> write(String name, Map<String, dynamic> value) async {
+    _data[name] = Map<String, dynamic>.from(value);
+  }
+
+  @override
+  Future<void> delete(String name) async {
+    _data.remove(name);
+  }
+}
 
 void main() {
   late _MockMangaRepository repository;
@@ -43,6 +65,7 @@ void main() {
       page: 0,
       timestamp: '',
     ));
+    registerFallbackValue(const settings.AppSettings());
   });
 
   setUp(() {
@@ -65,6 +88,7 @@ void main() {
         readingDirection: settings.ReadingDirection.ltr,
       ),
     );
+    when(() => settingsStore.save(any())).thenAnswer((_) async {});
     when(
       () => readingHistoryStore.markChapterRead(any(), any(), any()),
     ).thenAnswer((_) async {});
@@ -1228,6 +1252,226 @@ void main() {
       verify: (bloc) {
         expect(bloc.state.volumeKeyTurn, isTrue);
         expect(bloc.state.seekPage, isNull);
+      },
+    );
+
+    blocTest<ReaderBloc, ReaderState>(
+      'ReportPageImageSize detects tall strip chapters in DualPageMode.auto and LoadChapter resets strip state',
+      setUp: () {
+        when(() => repository.getChapterStream('copy', 'manga', 'c2', 1))
+            .thenAnswer(
+              (_) => Stream.value(
+                const ChapterResult(
+                  chapter: Chapter(
+                    id: 'c2',
+                    mangaId: 'manga',
+                    title: 'Ch 2',
+                    images: [ChapterImage(url: 'a'), ChapterImage(url: 'b')],
+                  ),
+                ),
+              ),
+            );
+      },
+      build: buildBloc,
+      seed: () => const ReaderState(
+        status: ReaderStatus.loaded,
+        layoutMode: LayoutMode.horizontal,
+        dualPageMode: settings.DualPageMode.auto,
+        viewportSize: Size(1280, 800),
+        totalPages: 6,
+      ),
+      act: (bloc) async {
+        expect(bloc.state.isDualPageActiveFor(const Size(1280, 800)), isTrue);
+        bloc.add(const ReportPageImageSize(pageIndex: 0, width: 720, height: 1600));
+        bloc.add(const ReportPageImageSize(pageIndex: 1, width: 720, height: 1800));
+        await Future.delayed(const Duration(milliseconds: 10));
+        expect(bloc.state.isStripChapter, isTrue);
+        expect(bloc.state.layoutMode, LayoutMode.vertical);
+        expect(bloc.state.stripAutoSwitchedNotice, isTrue);
+        expect(bloc.state.isDualPageActiveFor(const Size(1280, 800)), isFalse);
+
+        // User explicitly switches back to horizontal: DualPageMode.auto stays single,
+        // while forced DualPageMode.dual respects user override
+        bloc.add(const ChangeLayoutMode(LayoutMode.horizontal));
+        await Future.delayed(const Duration(milliseconds: 10));
+        expect(bloc.state.layoutMode, LayoutMode.horizontal);
+        expect(bloc.state.isDualPageActiveFor(const Size(1280, 800)), isFalse);
+
+        bloc.add(const ChangeDualPageMode(settings.DualPageMode.dual));
+        await Future.delayed(const Duration(milliseconds: 10));
+        expect(bloc.state.isDualPageActiveFor(const Size(1280, 800)), isTrue);
+
+        // Loading a new chapter clears tall/measured sets
+        bloc.add(const LoadChapter(sourceId: 'copy', mangaId: 'manga', chapterId: 'c2'));
+        await Future.delayed(const Duration(milliseconds: 20));
+      },
+      verify: (bloc) {
+        expect(bloc.state.isStripChapter, isFalse);
+      },
+    );
+
+    test('单漫独立阅读记忆与等高横切条漫切口自动切换纵向', () async {
+      final memMap = <String, Map<String, dynamic>>{};
+      final memStorage = _InMemoryStorage(memMap);
+      final prefsStore = MangaReaderPrefsStore(storage: memStorage);
+
+      when(() => repository.getChapterStream(any(), any(), any(), any()))
+          .thenAnswer(
+        (_) => Stream.value(
+          const ChapterResult(
+            chapter: Chapter(
+              id: 'ch1',
+              mangaId: 'm_strip',
+              title: '第1话',
+              images: [
+                ChapterImage(url: 'https://img/0.jpg'),
+                ChapterImage(url: 'https://img/1.jpg'),
+              ],
+            ),
+            canLoadMore: false,
+          ),
+        ),
+      );
+
+      final bloc = ReaderBloc(
+        repository: repository,
+        readingHistoryStore: readingHistoryStore,
+        settingsStore: settingsStore,
+        mangaReaderPrefsStore: prefsStore,
+        translationPipeline: translationPipeline,
+      );
+      addTearDown(bloc.close);
+
+      bloc.add(const LoadChapter(
+        sourceId: 'mhgm',
+        mangaId: 'm_strip',
+        chapterId: 'ch1',
+      ));
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.layoutMode, LayoutMode.horizontal);
+      expect(bloc.state.hasMangaPrefsOverride, isFalse);
+
+      // 模拟 1293x1658 等高横切条漫（h/w = 1.28）具有上下连续切口签名
+      final seamRow = Uint8List(PageEdgeSignature.sampleWidth * 3);
+      for (var x = 0; x < PageEdgeSignature.sampleWidth; x++) {
+        final base = x * 3;
+        if (x < 30) {
+          seamRow[base] = 255;
+          seamRow[base + 1] = 255;
+          seamRow[base + 2] = 255;
+        } else {
+          seamRow[base] = 210;
+          seamRow[base + 1] = 165;
+          seamRow[base + 2] = 140;
+        }
+      }
+      final sig0 = PageEdgeSignature(
+        topRowRgb: Uint8List.fromList(List.filled(192, 255)),
+        bottomRowRgb: seamRow,
+      );
+      final sig1 = PageEdgeSignature(
+        topRowRgb: Uint8List.fromList(seamRow),
+        bottomRowRgb: Uint8List.fromList(List.filled(192, 255)),
+      );
+
+      bloc.add(ReportPageImageSize(
+        pageIndex: 0,
+        width: 1293,
+        height: 1658,
+        edgeSignature: sig0,
+      ));
+      bloc.add(ReportPageImageSize(
+        pageIndex: 1,
+        width: 1293,
+        height: 1658,
+        edgeSignature: sig1,
+      ));
+      await Future.delayed(const Duration(milliseconds: 20));
+
+      expect(bloc.state.isStripChapter, isTrue);
+      expect(bloc.state.layoutMode, LayoutMode.vertical);
+      expect(bloc.state.stripAutoSwitchedNotice, isTrue);
+
+      bloc.add(const ClearStripAutoSwitchNotice());
+      await Future.delayed(const Duration(milliseconds: 10));
+      expect(bloc.state.stripAutoSwitchedNotice, isFalse);
+
+      // 用户点击"切回横向"并开启日漫从右到左 -> 仅写入 m_strip 的单漫记忆，不污染全局 SettingsStore
+      bloc.add(const ChangeLayoutMode(LayoutMode.horizontal));
+      bloc.add(const ChangeDirection(ReadingDirection.rtl));
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.hasMangaPrefsOverride, isTrue);
+      expect(bloc.state.hasMangaLayoutOverride, isTrue);
+      verifyNever(() => settingsStore.save(any()));
+
+      // 切换到同一部漫画下一话 ch2：自动恢复 horizontal + rtl，且即使再次收到切口签名也不强切纵向
+      bloc.add(const LoadChapter(
+        sourceId: 'mhgm',
+        mangaId: 'm_strip',
+        chapterId: 'ch2',
+      ));
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.layoutMode, LayoutMode.horizontal);
+      expect(bloc.state.direction, ReadingDirection.rtl);
+      bloc.add(ReportPageImageSize(
+        pageIndex: 0,
+        width: 1293,
+        height: 1658,
+        edgeSignature: sig0,
+      ));
+      bloc.add(ReportPageImageSize(
+        pageIndex: 1,
+        width: 1293,
+        height: 1658,
+        edgeSignature: sig1,
+      ));
+      await Future.delayed(const Duration(milliseconds: 20));
+      expect(bloc.state.layoutMode, LayoutMode.horizontal);
+      expect(bloc.state.stripAutoSwitchedNotice, isFalse);
+
+      // 打开另一部漫画 m_other：不受 m_strip 影响，回到全局默认 ltr
+      bloc.add(const LoadChapter(
+        sourceId: 'mhgm',
+        mangaId: 'm_other',
+        chapterId: 'ch1',
+      ));
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.direction, ReadingDirection.ltr);
+      expect(bloc.state.hasMangaPrefsOverride, isFalse);
+
+      // 回到 m_strip 并恢复全局默认
+      bloc.add(const LoadChapter(
+        sourceId: 'mhgm',
+        mangaId: 'm_strip',
+        chapterId: 'ch2',
+      ));
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.direction, ReadingDirection.rtl);
+      bloc.add(const ResetMangaReaderPrefs());
+      await Future.delayed(const Duration(milliseconds: 30));
+      expect(bloc.state.direction, ReadingDirection.ltr);
+      expect(bloc.state.hasMangaPrefsOverride, isFalse);
+      expect(await prefsStore.getPrefs('mhgm', 'm_strip'), isNull);
+    });
+
+    blocTest<ReaderBloc, ReaderState>(
+      'SeekToPage carries animate flag into state and ClearSeek resets seekAnimate',
+      build: buildBloc,
+      seed: () => const ReaderState(
+        status: ReaderStatus.loaded,
+        totalPages: 10,
+      ),
+      act: (bloc) async {
+        bloc.add(const SeekToPage(2, animate: true));
+        await Future.delayed(const Duration(milliseconds: 5));
+        expect(bloc.state.seekPage, 2);
+        expect(bloc.state.seekAnimate, isTrue);
+        bloc.add(const ClearSeek());
+      },
+      wait: const Duration(milliseconds: 10),
+      verify: (bloc) {
+        expect(bloc.state.seekPage, isNull);
+        expect(bloc.state.seekAnimate, isFalse);
       },
     );
   });

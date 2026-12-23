@@ -249,7 +249,9 @@ void main() {
                 ),
               );
               expect(ltrRight, KeyEventResult.handled);
-              verify(() => bloc.add(const SeekToPage(2))).called(1);
+              verify(
+                () => bloc.add(const SeekToPage(2, animate: true)),
+              ).called(1);
               verify(() => bloc.add(const PageChanged(2))).called(1);
 
               // RTL inverts ArrowRight -> previous page (0) and ArrowLeft -> next page (2)
@@ -265,7 +267,9 @@ void main() {
                 ),
               );
               expect(rtlRight, KeyEventResult.handled);
-              verify(() => bloc.add(const SeekToPage(0))).called(1);
+              verify(
+                () => bloc.add(const SeekToPage(0, animate: true)),
+              ).called(1);
 
               final rtlLeft = handleReaderKeyEvent(
                 context: context,
@@ -278,7 +282,9 @@ void main() {
                 ),
               );
               expect(rtlLeft, KeyEventResult.handled);
-              verify(() => bloc.add(const SeekToPage(2))).called(1);
+              verify(
+                () => bloc.add(const SeekToPage(2, animate: true)),
+              ).called(1);
 
               // Escape when controls visible -> HideControls
               final escControls = handleReaderKeyEvent(
@@ -366,7 +372,9 @@ void main() {
                 ),
               );
               expect(handledDown, KeyEventResult.handled);
-              verify(() => bloc.add(const SeekToPage(2))).called(1);
+              verify(
+                () => bloc.add(const SeekToPage(2, animate: true)),
+              ).called(1);
               verify(() => bloc.add(const PageChanged(2))).called(1);
 
               final handledUp = handleReaderKeyEvent(
@@ -380,7 +388,9 @@ void main() {
                 ),
               );
               expect(handledUp, KeyEventResult.handled);
-              verify(() => bloc.add(const SeekToPage(0))).called(1);
+              verify(
+                () => bloc.add(const SeekToPage(0, animate: true)),
+              ).called(1);
               verify(() => bloc.add(const PageChanged(0))).called(1);
 
               return const SizedBox.shrink();

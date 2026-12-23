@@ -116,6 +116,7 @@ class _Wu55MemoryImageState extends State<Wu55MemoryImage> {
     if (sliceCount <= 0) {
       return RawImage(
         image: image,
+        width: widget.fit == BoxFit.fitWidth ? double.infinity : null,
         fit: widget.fit,
         alignment: widget.alignment,
       );

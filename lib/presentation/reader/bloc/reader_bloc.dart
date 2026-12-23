@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:ui' show Size;
 
+import 'package:comic_reader/data/local/manga_reader_prefs_store.dart';
 import 'package:comic_reader/data/local/reading_history_store.dart';
 import 'package:comic_reader/data/local/settings_store.dart' as settings;
 import 'package:comic_reader/data/translation/translation_pipeline.dart';
@@ -11,6 +13,7 @@ import 'package:get_it/get_it.dart';
 import 'package:logging/logging.dart';
 
 import '../spread_layout_calculator.dart';
+import '../webtoon_strip_detector.dart';
 import '../widgets/manga_image_loader.dart';
 import 'reader_event.dart';
 import 'reader_prefetch_helper.dart';
@@ -27,10 +30,14 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
 
   final MangaRepository _repository;
   final settings.SettingsStore _settingsStore;
+  final MangaReaderPrefsStore? _mangaReaderPrefsStore;
   final ReaderHistoryTracker _historyTracker;
   final SerialAsyncQueue _settingsWriteQueue = SerialAsyncQueue();
   late final ReaderPrefetchHelper _prefetchHelper;
   late final ReaderTranslationCoordinator _translationCoordinator;
+  final Map<int, Size> _pageSizes = <int, Size>{};
+  final Map<int, PageEdgeSignature> _edgeSignatures =
+      <int, PageEdgeSignature>{};
 
   Timer? _autoPageTimer;
   StreamSubscription<ChapterResult>? _chapterStreamSubscription;
@@ -40,6 +47,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     required MangaRepository repository,
     required ReadingHistoryStore readingHistoryStore,
     required settings.SettingsStore settingsStore,
+    MangaReaderPrefsStore? mangaReaderPrefsStore,
     TranslationPipeline? translationPipeline,
     Future<Uint8List> Function({
       required ChapterImage image,
@@ -50,6 +58,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     }) loadImageBytes = loadAndCacheImageBytes,
   })  : _repository = repository,
         _settingsStore = settingsStore,
+        _mangaReaderPrefsStore = mangaReaderPrefsStore,
         _historyTracker = ReaderHistoryTracker(
           historyStore: readingHistoryStore,
           logger: _log,
@@ -98,18 +107,45 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     on<ToggleCropBorders>(_onToggleCropBorders);
     on<ReportPageImageSize>(_onReportPageImageSize);
     on<ReportViewportSize>(_onReportViewportSize);
+    on<ClearStripAutoSwitchNotice>(_onClearStripAutoSwitchNotice);
+    on<ResetMangaReaderPrefs>(_onResetMangaReaderPrefs);
     _applySettings();
   }
+
+  bool get _canUseMangaPrefs =>
+      _mangaReaderPrefsStore != null &&
+      state.sourceId.isNotEmpty &&
+      state.mangaId.isNotEmpty;
+
+  static LayoutMode _toReaderLayout(settings.LayoutMode m) =>
+      m == settings.LayoutMode.vertical
+          ? LayoutMode.vertical
+          : LayoutMode.horizontal;
+
+  static settings.LayoutMode _toSettingsLayout(LayoutMode m) =>
+      m == LayoutMode.vertical
+          ? settings.LayoutMode.vertical
+          : settings.LayoutMode.horizontal;
+
+  static ReadingDirection _toReaderDirection(settings.ReadingDirection d) =>
+      d == settings.ReadingDirection.rtl
+          ? ReadingDirection.rtl
+          : ReadingDirection.ltr;
+
+  static settings.ReadingDirection _toSettingsDirection(ReadingDirection d) =>
+      d == ReadingDirection.rtl
+          ? settings.ReadingDirection.rtl
+          : settings.ReadingDirection.ltr;
 
   void _applySettings() async {
     final s = await _settingsStore.load();
     if (isClosed) return;
-    final layoutMode = s.layoutMode == settings.LayoutMode.vertical
-        ? LayoutMode.vertical
-        : LayoutMode.horizontal;
-    final direction = s.readingDirection == settings.ReadingDirection.rtl
-        ? ReadingDirection.rtl
-        : ReadingDirection.ltr;
+    final keepPerManga =
+        state.hasMangaPrefsOverride || state.stripAutoSwitchedNotice;
+    final layoutMode =
+        keepPerManga ? state.layoutMode : _toReaderLayout(s.layoutMode);
+    final direction =
+        keepPerManga ? state.direction : _toReaderDirection(s.readingDirection);
     // ignore: invalid_use_of_visible_for_testing_member
     emit(state.copyWith(
       layoutMode: layoutMode,
@@ -120,13 +156,15 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       showTapZones: s.showTapZones,
       volumeKeyTurn: s.volumeKeyTurn,
       translationFeatureEnabled: s.mangaTranslationEnabled,
-      dualPageMode: s.dualPageMode,
-      dualPageCoverAlone: s.dualPageCoverAlone,
-      cropBorders: s.cropBorders,
+      dualPageMode: keepPerManga ? state.dualPageMode : s.dualPageMode,
+      dualPageCoverAlone:
+          keepPerManga ? state.dualPageCoverAlone : s.dualPageCoverAlone,
+      cropBorders: keepPerManga ? state.cropBorders : s.cropBorders,
       seekPage: state.seekPage,
+      seekAnimate: state.seekAnimate,
     ));
 
-    if (s.autoPageTurn) {
+    if (s.autoPageTurn && _autoPageTimer == null) {
       add(StartAutoPageTurn(intervalSeconds: s.autoPageTurnInterval));
     }
   }
@@ -186,6 +224,11 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     _chapterInitialPage = event.initialPage;
 
     final s = await _settingsStore.load();
+    final mangaPrefs = (_mangaReaderPrefsStore != null &&
+            event.sourceId.isNotEmpty &&
+            event.mangaId.isNotEmpty)
+        ? await _mangaReaderPrefsStore.getPrefs(event.sourceId, event.mangaId)
+        : null;
 
     emit(state.copyWith(
       status: ReaderStatus.loading,
@@ -199,14 +242,29 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
       showControls: false,
       isProgressiveLoading: false,
       currentPage: event.initialPage,
+      layoutMode: _toReaderLayout(mangaPrefs?.layoutMode ?? s.layoutMode),
+      direction:
+          _toReaderDirection(mangaPrefs?.readingDirection ?? s.readingDirection),
+      scaleType: s.scaleType,
+      showPageNumber: s.showPageNumber,
+      tapZonesInvert: s.tapZonesInvert,
+      showTapZones: s.showTapZones,
       volumeKeyTurn: s.volumeKeyTurn,
+      translationFeatureEnabled: s.mangaTranslationEnabled,
       translationEnabled: false,
       pageTranslations: const {},
-      dualPageMode: s.dualPageMode,
-      dualPageCoverAlone: s.dualPageCoverAlone,
-      cropBorders: s.cropBorders,
+      dualPageMode: mangaPrefs?.dualPageMode ?? s.dualPageMode,
+      dualPageCoverAlone:
+          mangaPrefs?.dualPageCoverAlone ?? s.dualPageCoverAlone,
+      cropBorders: mangaPrefs?.cropBorders ?? s.cropBorders,
       widePageIndices: const {},
+      isStripChapter: false,
+      stripAutoSwitchedNotice: false,
+      hasMangaPrefsOverride: mangaPrefs != null && !mangaPrefs.isEmpty,
+      hasMangaLayoutOverride: mangaPrefs?.layoutMode != null,
     ));
+    _pageSizes.clear();
+    _edgeSignatures.clear();
 
     try {
       final stream = _repository.getChapterStream(
@@ -366,14 +424,38 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     ChangeLayoutMode event,
     Emitter<ReaderState> emit,
   ) {
-    emit(state.copyWith(layoutMode: event.mode));
+    final useManga = _canUseMangaPrefs;
+    emit(state.copyWith(
+      layoutMode: event.mode,
+      stripAutoSwitchedNotice: false,
+      hasMangaPrefsOverride: useManga ? true : state.hasMangaPrefsOverride,
+      hasMangaLayoutOverride: useManga ? true : state.hasMangaLayoutOverride,
+      seekPage: state.seekPage,
+    ));
+    if (useManga) {
+      _persistMangaPrefs(
+        (p) => p.copyWith(layoutMode: _toSettingsLayout(event.mode)),
+      );
+    }
   }
 
   void _onChangeDirection(
     ChangeDirection event,
     Emitter<ReaderState> emit,
   ) {
-    emit(state.copyWith(direction: event.direction));
+    final useManga = _canUseMangaPrefs;
+    emit(state.copyWith(
+      direction: event.direction,
+      hasMangaPrefsOverride: useManga ? true : state.hasMangaPrefsOverride,
+      seekPage: state.seekPage,
+    ));
+    if (useManga) {
+      _persistMangaPrefs(
+        (p) => p.copyWith(
+          readingDirection: _toSettingsDirection(event.direction),
+        ),
+      );
+    }
   }
 
   Future<void> _onLoadNextChapter(
@@ -459,9 +541,15 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   }
 
   void _onRefreshChapter(RefreshChapter event, Emitter<ReaderState> emit) {
-    if (state.widePageIndices.isNotEmpty) {
+    _pageSizes.clear();
+    _edgeSignatures.clear();
+    if (state.widePageIndices.isNotEmpty ||
+        state.isStripChapter ||
+        state.stripAutoSwitchedNotice) {
       emit(state.copyWith(
         widePageIndices: const {},
+        isStripChapter: false,
+        stripAutoSwitchedNotice: false,
         seekPage: state.seekPage,
       ));
     }
@@ -484,6 +572,7 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     emit(state.copyWith(
       currentPage: event.page,
       seekPage: event.page,
+      seekAnimate: event.animate,
       chapterId: resolved.chapterId,
       chapterTitle: resolved.chapterTitle,
       currentChapterIndex: resolved.chapterIndex,
@@ -493,8 +582,8 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
   }
 
   void _onClearSeek(ClearSeek event, Emitter<ReaderState> emit) {
-    if (state.seekPage != null) {
-      emit(state.copyWith(seekPage: null));
+    if (state.seekPage != null || state.seekAnimate) {
+      emit(state.copyWith(seekPage: null, seekAnimate: false));
     }
   }
 
@@ -502,12 +591,18 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     ChangeDualPageMode event,
     Emitter<ReaderState> emit,
   ) async {
+    final useManga = _canUseMangaPrefs;
     emit(state.copyWith(
       dualPageMode: event.mode,
+      hasMangaPrefsOverride: useManga ? true : state.hasMangaPrefsOverride,
       seekPage: state.seekPage,
     ));
     _enqueueActiveSpreadTranslationsIfNeeded();
-    _persistSettings((s) => s.copyWith(dualPageMode: event.mode));
+    if (useManga) {
+      _persistMangaPrefs((p) => p.copyWith(dualPageMode: event.mode));
+    } else {
+      _persistSettings((s) => s.copyWith(dualPageMode: event.mode));
+    }
   }
 
   Future<void> _onToggleDualPageCoverAlone(
@@ -515,12 +610,18 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     Emitter<ReaderState> emit,
   ) async {
     final nextValue = !state.dualPageCoverAlone;
+    final useManga = _canUseMangaPrefs;
     emit(state.copyWith(
       dualPageCoverAlone: nextValue,
+      hasMangaPrefsOverride: useManga ? true : state.hasMangaPrefsOverride,
       seekPage: state.seekPage,
     ));
     _enqueueActiveSpreadTranslationsIfNeeded();
-    _persistSettings((s) => s.copyWith(dualPageCoverAlone: nextValue));
+    if (useManga) {
+      _persistMangaPrefs((p) => p.copyWith(dualPageCoverAlone: nextValue));
+    } else {
+      _persistSettings((s) => s.copyWith(dualPageCoverAlone: nextValue));
+    }
   }
 
   Future<void> _onToggleCropBorders(
@@ -528,11 +629,60 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
     Emitter<ReaderState> emit,
   ) async {
     final nextValue = !state.cropBorders;
+    final useManga = _canUseMangaPrefs;
     emit(state.copyWith(
       cropBorders: nextValue,
+      hasMangaPrefsOverride: useManga ? true : state.hasMangaPrefsOverride,
       seekPage: state.seekPage,
     ));
-    _persistSettings((s) => s.copyWith(cropBorders: nextValue));
+    if (useManga) {
+      _persistMangaPrefs((p) => p.copyWith(cropBorders: nextValue));
+    } else {
+      _persistSettings((s) => s.copyWith(cropBorders: nextValue));
+    }
+  }
+
+  void _onClearStripAutoSwitchNotice(
+    ClearStripAutoSwitchNotice event,
+    Emitter<ReaderState> emit,
+  ) {
+    if (state.stripAutoSwitchedNotice) {
+      emit(state.copyWith(
+        stripAutoSwitchedNotice: false,
+        seekPage: state.seekPage,
+      ));
+    }
+  }
+
+  Future<void> _onResetMangaReaderPrefs(
+    ResetMangaReaderPrefs event,
+    Emitter<ReaderState> emit,
+  ) async {
+    final sourceId = state.sourceId;
+    final mangaId = state.mangaId;
+    if (_mangaReaderPrefsStore != null &&
+        sourceId.isNotEmpty &&
+        mangaId.isNotEmpty) {
+      await _settingsWriteQueue.enqueue(
+        () => _mangaReaderPrefsStore.clearPrefs(sourceId, mangaId),
+        onError: (e, stack) =>
+            _log.warning('Failed to clear manga reader prefs: $e', e, stack),
+      );
+    }
+    final s = await _settingsStore.load();
+    if (isClosed) return;
+    emit(state.copyWith(
+      layoutMode: _toReaderLayout(s.layoutMode),
+      direction: _toReaderDirection(s.readingDirection),
+      dualPageMode: s.dualPageMode,
+      dualPageCoverAlone: s.dualPageCoverAlone,
+      cropBorders: s.cropBorders,
+      hasMangaPrefsOverride: false,
+      hasMangaLayoutOverride: false,
+      stripAutoSwitchedNotice: false,
+      seekPage: state.seekPage,
+    ));
+    _enqueueActiveSpreadTranslationsIfNeeded();
   }
 
   void _onReportPageImageSize(
@@ -553,17 +703,45 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
 
     final isWide =
         SpreadLayoutCalculator.isWideAspectRatio(event.width, event.height);
-    final alreadyWide = state.widePageIndices.contains(event.pageIndex);
-    if (isWide == alreadyWide) return;
-
-    final updated = Set<int>.of(state.widePageIndices);
-    if (isWide) {
-      updated.add(event.pageIndex);
-    } else {
-      updated.remove(event.pageIndex);
+    _pageSizes[event.pageIndex] = Size(event.width, event.height);
+    if (event.edgeSignature != null && event.edgeSignature!.isValid) {
+      _edgeSignatures[event.pageIndex] = event.edgeSignature!;
     }
+    final nextIsStrip = WebtoonStripDetector.detect(
+      pageSizes: _pageSizes,
+      edgeSignatures: _edgeSignatures,
+    );
+    final shouldAutoSwitchVertical = !state.isStripChapter &&
+        nextIsStrip &&
+        !state.hasMangaLayoutOverride &&
+        state.layoutMode == LayoutMode.horizontal;
+
+    final alreadyWide = state.widePageIndices.contains(event.pageIndex);
+    if (isWide == alreadyWide &&
+        nextIsStrip == state.isStripChapter &&
+        !shouldAutoSwitchVertical) {
+      return;
+    }
+
+    Set<int> nextWide = state.widePageIndices;
+    if (isWide != alreadyWide) {
+      final updatedWide = Set<int>.of(state.widePageIndices);
+      if (isWide) {
+        updatedWide.add(event.pageIndex);
+      } else {
+        updatedWide.remove(event.pageIndex);
+      }
+      nextWide = Set<int>.unmodifiable(updatedWide);
+    }
+
     emit(state.copyWith(
-      widePageIndices: Set<int>.unmodifiable(updated),
+      widePageIndices: nextWide,
+      isStripChapter: nextIsStrip,
+      layoutMode:
+          shouldAutoSwitchVertical ? LayoutMode.vertical : state.layoutMode,
+      stripAutoSwitchedNotice: shouldAutoSwitchVertical
+          ? true
+          : state.stripAutoSwitchedNotice,
       seekPage: state.seekPage,
     ));
     _enqueueActiveSpreadTranslationsIfNeeded();
@@ -599,6 +777,25 @@ class ReaderBloc extends Bloc<ReaderEvent, ReaderState> {
         },
         onError: (e, stack) =>
             _log.warning('Failed to persist reader settings: $e', e, stack),
+      ),
+    );
+  }
+
+  void _persistMangaPrefs(
+    MangaReaderPrefs Function(MangaReaderPrefs current) update,
+  ) {
+    final store = _mangaReaderPrefsStore;
+    final sourceId = state.sourceId;
+    final mangaId = state.mangaId;
+    if (store == null || sourceId.isEmpty || mangaId.isEmpty) return;
+    unawaited(
+      _settingsWriteQueue.enqueue(
+        () => store.updatePrefs(sourceId, mangaId, update),
+        onError: (e, stack) => _log.warning(
+          'Failed to persist per-manga reader prefs: $e',
+          e,
+          stack,
+        ),
       ),
     );
   }

@@ -21,6 +21,16 @@ import 'reader_translation_overlay_painter.dart';
 /// Images are stacked vertically in a scrollable list.
 /// Tap center to toggle controls, scroll to bottom to auto-load next chapter.
 class VerticalReader extends StatefulWidget {
+  /// Maximum reading column width on wide desktop/tablet viewports so webtoon
+  /// strips stay centered at a comfortable scale instead of hugging the left
+  /// edge or over-stretching across ultra-wide monitors.
+  static const double maxColumnWidth = 840.0;
+
+  static double effectiveColumnWidth(double screenWidth) {
+    final width = screenWidth > 0 ? screenWidth : 400.0;
+    return width > maxColumnWidth ? maxColumnWidth : width;
+  }
+
   final List<ChapterImage> images;
   final int initialPage;
 
@@ -164,8 +174,7 @@ class _VerticalReaderState extends State<VerticalReader> {
       final avg = sum / _itemHeights.length;
       if (avg > 0) return avg;
     }
-    final width = screenWidth > 0 ? screenWidth : 400.0;
-    return width * 1.4;
+    return VerticalReader.effectiveColumnWidth(screenWidth) * 1.4;
   }
 
   double _heightOfItem(int index, double fallback) {
@@ -478,68 +487,82 @@ class _VerticalReaderState extends State<VerticalReader> {
                       onHeightChanged: (height) {
                         _itemHeights[index] = height;
                       },
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: Stack(
-                          children: [
-                            MangaImage(
-                              image: widget.images[index],
-                              fit: BoxFit.fitWidth,
-                              disableGesture: true,
-                              borderCropAxes: cropAxes,
-                              sourceId: state.sourceId,
-                              mangaId: state.mangaId,
-                              chapterId: state.chapterId,
-                              imageIndex: index,
-                              onCropResolved: (rect) {
-                                if (_pageCrops[index] != rect && mounted) {
-                                  setState(() {
-                                    _pageCrops[index] = rect;
-                                  });
-                                }
-                              },
-                            ),
-                            if (showTranslation &&
-                                info.status == PageTranslationStatus.done &&
-                                info.translation != null &&
-                                info.imageSize != null)
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: BorderCroppedDisplay(
-                                    originalSize: info.imageSize!,
-                                    cropRect: pageCrop,
-                                    axes: cropAxes,
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: VerticalReader.maxColumnWidth,
+                          ),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: Stack(
+                              alignment: Alignment.topCenter,
+                              children: [
+                                SizedBox(
+                                  width: double.infinity,
+                                  child: MangaImage(
+                                    image: widget.images[index],
                                     fit: BoxFit.fitWidth,
-                                    child: CustomPaint(
-                                      painter: ReaderTranslationOverlayPainter(
-                                        imageSize: info.imageSize!,
-                                        regions: info.translation!.regions,
+                                    disableGesture: true,
+                                    borderCropAxes: cropAxes,
+                                    sourceId: state.sourceId,
+                                    mangaId: state.mangaId,
+                                    chapterId: state.chapterId,
+                                    imageIndex: index,
+                                    onCropResolved: (rect) {
+                                      if (_pageCrops[index] != rect &&
+                                          mounted) {
+                                        setState(() {
+                                          _pageCrops[index] = rect;
+                                        });
+                                      }
+                                    },
+                                  ),
+                                ),
+                                if (showTranslation &&
+                                    info.status == PageTranslationStatus.done &&
+                                    info.translation != null &&
+                                    info.imageSize != null)
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: BorderCroppedDisplay(
+                                        originalSize: info.imageSize!,
+                                        cropRect: pageCrop,
+                                        axes: cropAxes,
+                                        fit: BoxFit.fitWidth,
+                                        child: CustomPaint(
+                                          painter:
+                                              ReaderTranslationOverlayPainter(
+                                            imageSize: info.imageSize!,
+                                            regions: info.translation!.regions,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ),
-                            if (showTranslation &&
-                                info.status == PageTranslationStatus.loading)
-                              const Positioned(
-                                top: 8,
-                                right: 8,
-                                child: TranslationBadge.loading(),
-                              ),
-                            if (showTranslation &&
-                                info.status == PageTranslationStatus.error)
-                              Positioned(
-                                top: 8,
-                                right: 8,
-                                child: TranslationBadge.error(
-                                  onTap: () => _showTranslationError(
-                                    context,
-                                    index,
-                                    info.errorMessage,
+                                if (showTranslation &&
+                                    info.status ==
+                                        PageTranslationStatus.loading)
+                                  const Positioned(
+                                    top: 8,
+                                    right: 8,
+                                    child: TranslationBadge.loading(),
                                   ),
-                                ),
-                              ),
-                          ],
+                                if (showTranslation &&
+                                    info.status == PageTranslationStatus.error)
+                                  Positioned(
+                                    top: 8,
+                                    right: 8,
+                                    child: TranslationBadge.error(
+                                      onTap: () => _showTranslationError(
+                                        context,
+                                        index,
+                                        info.errorMessage,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     );

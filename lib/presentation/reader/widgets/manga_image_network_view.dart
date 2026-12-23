@@ -163,6 +163,9 @@ class _MangaImageNetworkViewState extends State<MangaImageNetworkView> {
 
         return ExtendedImage.memory(
           bytes,
+          width: widget.disableGesture && widget.fit == BoxFit.fitWidth
+              ? double.infinity
+              : null,
           fit: widget.fit,
           alignment: widget.alignment,
           enableLoadState: true,

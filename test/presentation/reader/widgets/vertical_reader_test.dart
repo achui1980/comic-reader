@@ -1,12 +1,18 @@
 import 'dart:async';
 import 'dart:convert' show base64Encode;
+import 'dart:io';
 
 import 'package:bloc_test/bloc_test.dart';
+import 'package:comic_reader/data/translation/models/page_translation.dart';
+import 'package:comic_reader/data/translation/models/text_region.dart';
 import 'package:comic_reader/domain/entities/entities.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_bloc.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_event.dart';
 import 'package:comic_reader/presentation/reader/bloc/reader_state.dart';
+import 'package:comic_reader/presentation/reader/widgets/manga_image.dart';
+import 'package:comic_reader/presentation/reader/widgets/reader_translation_overlay_painter.dart';
 import 'package:comic_reader/presentation/reader/widgets/vertical_reader.dart';
+import 'package:extended_image/extended_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -251,5 +257,215 @@ void main() {
     await tester.pump();
 
     expect(scrollable.position.pixels, equals(0.0));
+  });
+
+  Future<File> writeTempPng(int width, int height) async {
+    final dir = await Directory.systemTemp.createTemp('vertical_reader_test_');
+    final file = File('${dir.path}/strip_${width}x$height.png');
+    final image = img.Image(width: width, height: height);
+    img.fill(image, color: img.ColorRgb8(60, 100, 160));
+    await file.writeAsBytes(img.encodePng(image));
+    return file;
+  }
+
+  Future<void> warmFileImage(WidgetTester tester, File file) async {
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    final ctx = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      await precacheImage(ExtendedFileImageProvider(File(file.path)), ctx);
+    });
+  }
+
+  testWidgets(
+      'centers narrow webtoon strip to 840px reading column on wide desktop viewport instead of pinning left',
+      (tester) async {
+    const screenSize = Size(1400, 900);
+    await tester.binding.setSurfaceSize(screenSize);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    late File tempFile;
+    await tester.runAsync(() async {
+      tempFile = await writeTempPng(300, 600);
+    });
+    addTearDown(() async {
+      await tester.runAsync(() async {
+        if (await tempFile.parent.exists()) {
+          await tempFile.parent.delete(recursive: true);
+        }
+      });
+    });
+    await warmFileImage(tester, tempFile);
+
+    final images = [ChapterImage(url: Uri.file(tempFile.path).toString())];
+    final bloc = _MockReaderBloc();
+    whenListen(
+      bloc,
+      const Stream<ReaderState>.empty(),
+      initialState: ReaderState(
+        status: ReaderStatus.loaded,
+        layoutMode: LayoutMode.vertical,
+        images: images,
+        totalPages: 1,
+      ),
+    );
+
+    await tester.pumpWidget(
+      wrapReader(bloc: bloc, images: images, screenSize: screenSize),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final rect = tester.getRect(find.byType(ExtendedRawImage));
+    // Must fill the 840px centered column (not stay at 300px on the left edge!)
+    expect(rect.width, closeTo(840.0, 0.5));
+    expect(rect.height, closeTo(1680.0, 0.5));
+    expect(rect.center.dx, closeTo(700.0, 0.5));
+    expect(rect.left, closeTo((1400.0 - 840.0) / 2, 0.5));
+  });
+
+  testWidgets(
+      'stretches narrow file-backed strip across full viewport width on narrow mobile screen',
+      (tester) async {
+    const screenSize = Size(400, 800);
+    await tester.binding.setSurfaceSize(screenSize);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    late File tempFile;
+    await tester.runAsync(() async {
+      tempFile = await writeTempPng(200, 400);
+    });
+    addTearDown(() async {
+      await tester.runAsync(() async {
+        if (await tempFile.parent.exists()) {
+          await tempFile.parent.delete(recursive: true);
+        }
+      });
+    });
+    await warmFileImage(tester, tempFile);
+
+    final images = [ChapterImage(url: Uri.file(tempFile.path).toString())];
+    final bloc = _MockReaderBloc();
+    whenListen(
+      bloc,
+      const Stream<ReaderState>.empty(),
+      initialState: ReaderState(
+        status: ReaderStatus.loaded,
+        layoutMode: LayoutMode.vertical,
+        images: images,
+        totalPages: 1,
+      ),
+    );
+
+    await tester.pumpWidget(
+      wrapReader(bloc: bloc, images: images, screenSize: screenSize),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final rect = tester.getRect(find.byType(ExtendedRawImage));
+    expect(rect.left, closeTo(0.0, 0.5));
+    expect(rect.width, closeTo(400.0, 0.5));
+    expect(rect.height, closeTo(800.0, 0.5));
+  });
+
+  testWidgets(
+      'aligns AI translation overlay to the centered 840px column on wide desktop viewport',
+      (tester) async {
+    const screenSize = Size(1400, 900);
+    await tester.binding.setSurfaceSize(screenSize);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final dataUri = _makePngDataUri(700, 1400);
+    final images = [ChapterImage(url: dataUri)];
+    final bloc = _MockReaderBloc();
+    whenListen(
+      bloc,
+      const Stream<ReaderState>.empty(),
+      initialState: ReaderState(
+        status: ReaderStatus.loaded,
+        layoutMode: LayoutMode.vertical,
+        images: images,
+        totalPages: 1,
+        translationEnabled: true,
+        pageTranslations: {
+          0: const PageTranslationInfo(
+            status: PageTranslationStatus.done,
+            imageSize: Size(700, 1400),
+            translation: PageTranslation(
+              sourceId: 'src',
+              mangaId: 'm1',
+              chapterId: 'c1',
+              pageIndex: 0,
+              translatedAt: 1,
+              regions: [
+                TextRegion(
+                  box: [100, 200, 200, 100],
+                  originalText: 'hello',
+                  translatedText: '你好',
+                ),
+              ],
+            ),
+          ),
+        },
+      ),
+    );
+
+    await tester.pumpWidget(
+      wrapReader(bloc: bloc, images: images, screenSize: screenSize),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final overlayFinder = find.byWidgetPredicate(
+      (w) =>
+          w is CustomPaint && w.painter is ReaderTranslationOverlayPainter,
+    );
+    expect(overlayFinder, findsOneWidget);
+    final overlayRect = tester.getRect(overlayFinder);
+    expect(overlayRect.width, closeTo(840.0, 0.5));
+    expect(overlayRect.center.dx, closeTo(700.0, 0.5));
+  });
+
+  testWidgets(
+      'MangaImage with fitWidth and disableGesture fills loose maxWidth constraint for file images',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(600, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    late File tempFile;
+    await tester.runAsync(() async {
+      tempFile = await writeTempPng(200, 300);
+    });
+    addTearDown(() async {
+      await tester.runAsync(() async {
+        if (await tempFile.parent.exists()) {
+          await tempFile.parent.delete(recursive: true);
+        }
+      });
+    });
+
+    await warmFileImage(tester, tempFile);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MangaImage(
+                image: ChapterImage(url: Uri.file(tempFile.path).toString()),
+                fit: BoxFit.fitWidth,
+                disableGesture: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final rect = tester.getRect(find.byType(ExtendedRawImage));
+    expect(rect.width, closeTo(600.0, 0.5));
+    expect(rect.height, closeTo(900.0, 0.5));
   });
 }
